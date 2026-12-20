@@ -1,6 +1,5 @@
 """Tests for the Pawchive download policy (no Qt, no network)."""
 
-import threading
 import time
 
 import pytest

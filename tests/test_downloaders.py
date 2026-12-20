@@ -1791,9 +1791,7 @@ class TestPostDownloaderTab:
 
     def test_check_post_url_validity_missing_post_segment(self, post_tab):
         assert (
-            post_tab.check_post_url_validity(
-                "https://kemono.cr/patreon/user/12345678"
-            )
+            post_tab.check_post_url_validity("https://kemono.cr/patreon/user/12345678")
             is False
         )
 

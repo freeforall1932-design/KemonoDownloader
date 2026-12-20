@@ -222,9 +222,7 @@ def to_thumbnail_url(raw_path_or_url: str, domain_config: Dict[str, str]) -> str
         return raw
 
     domain = str(domain_config.get("domain", "") or "")
-    clean_domain = (
-        domain.replace("https://", "").replace("http://", "").split("/")[0]
-    )
+    clean_domain = domain.replace("https://", "").replace("http://", "").split("/")[0]
 
     if raw.startswith("http://") or raw.startswith("https://"):
         parsed = urlparse(raw)

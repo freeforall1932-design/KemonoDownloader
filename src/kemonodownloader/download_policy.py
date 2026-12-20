@@ -20,12 +20,17 @@ import threading
 import time
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
-from typing import Any, Callable, ContextManager, Dict, Optional
+from typing import Any, Callable, ContextManager, Dict, Mapping, Optional
 from urllib.parse import urlparse
 
 import requests
 
-IDENTIFIABLE_USER_AGENT = "KemonoDownloader/5.16.0 (+mailto:izeno.contact@gmail.com)"
+from kemonodownloader import __version__
+from kemonodownloader.domain_config import get_domains
+
+IDENTIFIABLE_USER_AGENT = (
+    f"KemonoDownloader/{__version__} (+mailto:izeno.contact@gmail.com)"
+)
 PAWCHIVE_MAX_ACTIVE_DOWNLOADS = 5
 PAWCHIVE_REQUEST_INTERVAL = 1.0
 
@@ -107,9 +112,10 @@ def retry_after_seconds(headers: Optional[Mapping[str, str]]) -> Optional[float]
     try:
         seconds = float(raw)
     except (TypeError, ValueError):
-        seconds = _parse_http_date_seconds(raw)
-        if seconds is None:
+        parsed_seconds = _parse_http_date_seconds(raw)
+        if parsed_seconds is None:
             return None
+        seconds = parsed_seconds
     return max(0.0, min(seconds, MAX_RETRY_AFTER_SECONDS))
 
 
@@ -191,6 +197,43 @@ def acquire_pawchive_download(url: str, is_running: Callable[[], bool]) -> bool:
 def release_pawchive_download(url: str) -> None:
     if is_pawchive_url(url):
         _pawchive_limiter.release()
+
+
+def defer_pawchive_requests(seconds: float) -> None:
+    """Defer Pawchive metadata and download requests for *seconds*."""
+    global _next_metadata_at
+    seconds = max(0.0, float(seconds))
+    _pawchive_limiter.defer_next_request(seconds)
+    with _metadata_lock:
+        _next_metadata_at = max(_next_metadata_at, time.monotonic() + seconds)
+
+
+def pace_pawchive_request(
+    url: str,
+    is_running: Callable[[], bool] = lambda: True,
+    interval: float = PAWCHIVE_REQUEST_INTERVAL,
+) -> bool:
+    """Wait for a metadata request slot, or return False when cancelled."""
+    global _next_metadata_at
+    if not is_pawchive_url(url):
+        return True
+    while is_running():
+        with _metadata_lock:
+            now = time.monotonic()
+            if now >= _next_metadata_at:
+                _next_metadata_at = now + interval
+                return True
+            wait_for = _next_metadata_at - now
+        time.sleep(min(max(wait_for, 0.05), 0.1))
+    return False
+
+
+def reset_pawchive_limiter() -> None:
+    """Reset the Pawchive request pacers (used by tests)."""
+    global _next_metadata_at
+    _pawchive_limiter.reset()
+    with _metadata_lock:
+        _next_metadata_at = 0.0
 
 
 # ---------------------------------------------------------------------------

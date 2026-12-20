@@ -23,7 +23,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from kemonodownloader import __version__
 from kemonodownloader.creator_downloader import CreatorDownloaderTab
 from kemonodownloader.domain_config import startup_request_lock
 from kemonodownloader.history_store import HistoryStore

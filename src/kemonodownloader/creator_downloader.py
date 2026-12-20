@@ -1759,6 +1759,7 @@ class CreatorDownloadThread(QThread):
                             file_size = response_content_length(response)
                             tracker = ProgressTracker(file_size)
                             hasher = hashlib.md5()
+                            sha256_hasher = hashlib.sha256()
                             downloaded_size = 0
 
                             file_handle = open(full_path, "wb")
@@ -1771,6 +1772,7 @@ class CreatorDownloadThread(QThread):
                                     if chunk:
                                         file_handle.write(chunk)
                                         hasher.update(chunk)
+                                        sha256_hasher.update(chunk)
                                         downloaded_size += len(chunk)
                                         progress = tracker.advance(len(chunk))
                                         if progress is not None:
@@ -1782,16 +1784,24 @@ class CreatorDownloadThread(QThread):
                             finally:
                                 file_handle.close()
 
-                            return file_size, downloaded_size, hasher.hexdigest()
+                            return (
+                                file_size,
+                                downloaded_size,
+                                hasher.hexdigest(),
+                                sha256_hasher.hexdigest(),
+                            )
                         finally:
                             response.close()
                     finally:
                         release_pawchive_download(file_url)
 
                 # Run the download in a thread to avoid blocking
-                file_size, downloaded_size, file_hash = await asyncio.to_thread(
-                    download_with_requests
-                )
+                (
+                    file_size,
+                    downloaded_size,
+                    file_hash,
+                    content_sha256,
+                ) = await asyncio.to_thread(download_with_requests)
 
                 # Validate downloaded size matches content-length
                 if file_size > 0 and downloaded_size != file_size:

@@ -18,14 +18,13 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 import requests
 
 from kemonodownloader.domain_config import get_domains
 from kemonodownloader.download_policy import (
     IDENTIFIABLE_USER_AGENT,
-    is_pawchive_url,
     pace_pawchive_request,
     retry_after_seconds,
 )

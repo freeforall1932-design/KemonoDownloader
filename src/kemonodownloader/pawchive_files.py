@@ -216,9 +216,11 @@ def size_cap_bytes(favorites: object) -> int:
     Unknown/invalid input gets the most generous cap so we never skip a file we
     could have downloaded.
     """
+    if not isinstance(favorites, (int, float, str, bytes, bytearray)):
+        return _TOP_TIER_BYTES
     try:
         count = int(favorites)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return _TOP_TIER_BYTES
     if count < 0:
         return _TOP_TIER_BYTES

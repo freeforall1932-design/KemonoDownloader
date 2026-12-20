@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from kemonodownloader import kd_language
+from kemonodownloader import kd_language, pawchive_files
 from kemonodownloader.domain_config import (
     clean_file_url,
     get_domain_config,
@@ -1458,6 +1458,7 @@ class DownloadThread(QThread):
                 file_size = response_content_length(response)
                 tracker = ProgressTracker(file_size)
                 hasher = hashlib.md5()
+                sha256_hasher = hashlib.sha256()
                 downloaded_size = 0
                 was_interrupted = False
 
@@ -1476,6 +1477,7 @@ class DownloadThread(QThread):
                         if chunk:
                             f.write(chunk)
                             hasher.update(chunk)
+                            sha256_hasher.update(chunk)
                             downloaded_size += len(chunk)
                             progress = tracker.advance(len(chunk))
                             if progress is not None:
@@ -1524,6 +1526,7 @@ class DownloadThread(QThread):
                     )
 
                 actual_file_size = os.path.getsize(full_path)
+                content_sha256 = sha256_hasher.hexdigest()
                 expected_sha256 = pawchive_files.expected_sha256_for_url(file_url)
                 if expected_sha256 and expected_sha256 != content_sha256:
                     self.log.emit(
@@ -1536,7 +1539,12 @@ class DownloadThread(QThread):
                         "WARNING",
                     )
                 self.hash_db.store(
-                    url_hash, full_path, hasher.hexdigest(), file_url, actual_file_size
+                    url_hash,
+                    full_path,
+                    hasher.hexdigest(),
+                    file_url,
+                    actual_file_size,
+                    content_sha256=content_sha256,
                 )
                 self.log.emit(
                     translate(
