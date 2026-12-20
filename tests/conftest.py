@@ -1,5 +1,6 @@
 import gc
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -12,6 +13,99 @@ sys.path.append(str(src_path))
 # Hold a strong reference so the QApplication is not garbage-collected.
 _qapp_instance = None
 
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def _block_real_network():
+    """Make any attempt to reach a real host fail at once.
+
+    Tests must never touch the internet. Besides being slow and flaky, a test
+    that accidentally starts a real request leaves a thread blocked in network
+    I/O after it ends; the thread cleanup below then has to kill it, and
+    killing a thread mid-read corrupts the interpreter and crashes a later
+    test natively. Failing fast turns that into an ordinary handled error.
+    """
+    real_getaddrinfo = socket.getaddrinfo
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def is_local(host):
+        if isinstance(host, bytes):
+            host = host.decode(errors="replace")
+        return host in (None, "") or str(host) in _LOOPBACK
+
+    def getaddrinfo(host, *args, **kwargs):
+        if not is_local(host):
+            raise socket.gaierror(f"network access is blocked in tests: {host}")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    def check(address):
+        if isinstance(address, tuple) and not is_local(address[0]):
+            raise OSError(f"network access is blocked in tests: {address[0]}")
+
+    def connect(self, address):
+        check(address)
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        check(address)
+        return real_connect_ex(self, address)
+
+    socket.getaddrinfo = getaddrinfo
+    socket.socket.connect = connect
+    socket.socket.connect_ex = connect_ex
+
+
+def _isolate_settings_store():
+    """Keep every test away from the real settings store.
+
+    ``QSettings("VoxDroid", "KemonoDownloader")`` opens the app's real
+    settings (the registry on Windows). Tests that saved or cleared settings
+    through it replaced the developer's own save directory, proxy and
+    language with test values. Each organisation/application pair now gets a
+    throwaway INI file instead, for the whole run. This runs before any test
+    module is imported, so ``from PyQt6.QtCore import QSettings`` there, and
+    in the app, both pick up the isolated class.
+    """
+    import tempfile
+
+    from PyQt6 import QtCore
+
+    real = QtCore.QSettings
+    if getattr(real, "_kd_isolated", False):
+        return
+    store = tempfile.mkdtemp(prefix="kd-test-settings-")
+
+    class IsolatedQSettings(real):
+        _kd_isolated = True
+        _kd_store = store
+
+        def __init__(self, *args, **kwargs):
+            if len(args) == 2 and all(isinstance(a, str) for a in args) and not kwargs:
+                path = os.path.join(store, f"{args[0]}__{args[1]}.ini")
+                super().__init__(path, real.Format.IniFormat)
+            else:
+                super().__init__(*args, **kwargs)
+
+    QtCore.QSettings = IsolatedQSettings
+
+
+def _isolate_default_save_folder():
+    """Keep windows built by tests out of the real save folder.
+
+    Without a saved Save Directory the app uses %APPDATA% (Windows) or
+    $XDG_DATA_HOME (Linux), so every test that built the main window opened
+    the developer's own history and favorites (library.db) and created
+    folders next to them. Point both at a throwaway folder for the run;
+    tests that set them themselves still win. (macOS derives the folder from
+    $HOME, which is left alone.)
+    """
+    import tempfile
+
+    data_home = tempfile.mkdtemp(prefix="kd-test-data-")
+    os.environ["APPDATA"] = data_home
+    os.environ["XDG_DATA_HOME"] = data_home
+
 
 def pytest_configure(config):
     """Create a QApplication early so modules that import Qt at import-time can succeed.
@@ -21,6 +115,11 @@ def pytest_configure(config):
     qt_qpa_platform = "offscreen", but we also apply it here as a safety net.
     """
     global _qapp_instance
+    # Before anything is imported: importing the app starts a background
+    # domain-list refresh.
+    _block_real_network()
+    _isolate_settings_store()
+    _isolate_default_save_folder()
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
         import faulthandler
@@ -68,6 +167,41 @@ def isolated_hash_dir(tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def fresh_rate_limiter():
+    """Give every test a clean, fast shared rate limiter.
+
+    Cooldowns are shared across the whole process, so a 429 answered in one
+    test would otherwise make later tests wait for it. The fast policy keeps
+    the real logic (retries, backoff growth, the cap) but shrinks every wait
+    to milliseconds. Tests of the limiter's timing build their own instance.
+    """
+    from kemonodownloader import download_policy
+
+    limiter = download_policy.rate_limiter
+    original = limiter.policy
+    limiter.policy = download_policy.RateLimitPolicy(
+        min_cooldown=0.001,
+        max_cooldown=0.01,
+        backoff_base=0.001,
+        backoff_cap=0.004,
+        resume_spread=0.0,
+        poll_interval=0.001,
+    )
+    limiter.reset()
+    yield
+    limiter.reset()
+    limiter.policy = original
+
+
+@pytest.fixture(autouse=True)
+def restore_excepthook():
+    """Undo sys.excepthook changes, e.g. from tests that run app.main()."""
+    original = sys.excepthook
+    yield
+    sys.excepthook = original
+
+
+@pytest.fixture(autouse=True)
 def cleanup_qt_threads_after_test():
     """Best-effort cleanup for leaked QThreads.
 
@@ -99,11 +233,12 @@ def cleanup_qt_threads_after_test():
                 continue
 
             # Cooperatively request shutdown first.
-            try:
-                if hasattr(obj, "stop"):
-                    obj.stop()
-            except Exception:
-                pass
+            for request in ("stop", "cancel"):
+                try:
+                    if hasattr(obj, request):
+                        getattr(obj, request)()
+                except Exception:
+                    pass
             try:
                 obj.requestInterruption()
             except Exception:
@@ -112,8 +247,10 @@ def cleanup_qt_threads_after_test():
                 obj.quit()
             except Exception:
                 pass
+            # Generous: terminate() below kills the thread wherever it is, and
+            # killing one that is running Python corrupts the interpreter.
             try:
-                obj.wait(2000)
+                obj.wait(10000)
             except Exception:
                 pass
 

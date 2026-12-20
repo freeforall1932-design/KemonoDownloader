@@ -48,8 +48,9 @@ def test_auto_detect_tor_finds_executable(tmp_path, qtbot, monkeypatch):
 def test_get_proxy_settings_tor_with_socks(monkeypatch, qtbot, tmp_path):
     parent = _make_parent(tmp_path)
     st = SettingsTab(parent)
-    st.temp_settings["use_proxy"] = True
-    st.temp_settings["proxy_type"] = "tor"
+    # Applied settings route requests (pending ones don't).
+    st.settings["use_proxy"] = True
+    st.settings["proxy_type"] = "tor"
 
     class FakeProc:
         def state(self):
@@ -68,8 +69,9 @@ def test_get_proxy_settings_tor_with_socks(monkeypatch, qtbot, tmp_path):
 def test_get_proxy_settings_tor_without_socks(monkeypatch, qtbot, tmp_path):
     parent = _make_parent(tmp_path)
     st = SettingsTab(parent)
-    st.temp_settings["use_proxy"] = True
-    st.temp_settings["proxy_type"] = "tor"
+    # Applied settings route requests (pending ones don't).
+    st.settings["use_proxy"] = True
+    st.settings["proxy_type"] = "tor"
 
     class FakeProc:
         def state(self):
@@ -77,12 +79,13 @@ def test_get_proxy_settings_tor_without_socks(monkeypatch, qtbot, tmp_path):
 
     st.tor_process = FakeProc()
 
-    # Simulate PySocks not present
+    # Simulate PySocks not present: still Tor's SOCKS URL (no HTTP fallback);
+    # requests then refuses it instead of connecting directly.
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
 
     proxies = st.get_proxy_settings()
     assert proxies is not None
-    assert proxies["http"].startswith("http://127.0.0.1")
+    assert proxies["http"].startswith("socks5h://")
 
 
 def test_test_tor_not_configured(monkeypatch, qtbot, tmp_path):

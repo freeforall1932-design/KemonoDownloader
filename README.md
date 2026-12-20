@@ -40,7 +40,7 @@
     <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platforms">
   </a>
   <a href="https://github.com/VoxDroid/KemonoDownloader/releases">
-    <img src="https://img.shields.io/badge/version-v5.14.0-brightgreen" alt="Version">
+    <img src="https://img.shields.io/badge/version-v5.16.0-brightgreen" alt="Version">
   </a>
   <a>
     <img src="https://img.shields.io/github/v/release/VoxDroid/KemonoDownloader?label=Latest%20Release" alt="Latest Release">
@@ -63,7 +63,8 @@
  <a href="https://ko-fi.com/izeno/shop"><img alt="Download KemonoDownloader" src="https://sourceforge.net/sflogo.php?type=18&amp;group_id=3859460" width=200></a>
  <br>
  <br>
- <a href="https://ko-fi.com/izeno/shop"><img alt="Download KemonoDownloader" src="https://a.fsdn.com/con/app/sf-download-button" width=276 height=48 srcset="https://a.fsdn.com/con/app/sf-download-button?button_size=2x 2x"></a>
+ <a href="https://ko-fi.com/izeno/shop"><img alt="Download KemonoDownloader for Windows, macOS and Linux" src="assets/svg/download-button.svg" width="296" height="59"></a>
+ <a href="https://ko-fi.com/izeno/shop/pawchivedownloader"><img alt="Download Pawchive Downloader for Windows, macOS and Linux" src="assets/svg/pawchive-download-button.svg" width="314" height="59"></a>
  <br>
  <br>
  <a href="https://ko-fi.com/izeno/shop"><img alt="Download KemonoDownloader" src="https://img.shields.io/sourceforge/dt/kemonodownloader.svg" ></a>
@@ -87,7 +88,74 @@
 
 <hr style="border: 1px dashed #4A6B9A; margin: 20px 0;">
 
+> [!IMPORTANT]
+> **KemonoDownloader is now a legacy project. Version 5.16.0 is its final release.**
+>
+> Its successor is **[Pawchive Downloader](https://github.com/VoxDroid/PawchiveDownloader)**, rebuilt from scratch as a native desktop app for Windows, macOS and Linux that also runs on Android phones and tablets. It downloads from Pawchive, Kemono and Coomer like KemonoDownloader does, also follows the Mega, Google Drive, Dropbox, Pixeldrain, GoFile and MediaFire links that posts share, keeps an offline Library of everything you downloaded, comes with its own browser extension, and is a download of about 6 MB instead of 54 to 82 MB. Official builds are on [Ko-fi](https://ko-fi.com/izeno).
+>
+> KemonoDownloader stays available and open source, but it gets no new features or site updates. See [Moving to Pawchive Downloader](#moving-to-pawchive-downloader) for why and how the two compare.
+
 Welcome to **$\color{#546e7a}{\sf{\text{KemonoDownloader}}}$**, a versatile Python-based desktop application built with PyQt6, designed to download content from [Kemono.cr](https://kemono.cr), [Coomer.st](https://coomer.st), and [Pawchive.pw](https://pawchive.pw). This tool enables users to archive individual posts or entire creator profiles from services like Patreon, Fanbox, and more, supporting a wide range of file types with customizable settings and advanced features.
+
+## $\color{#546e7a}{\sf{\text{Moving to Pawchive Downloader}}}$ <a name="moving-to-pawchive-downloader"></a>
+
+KemonoDownloader began as a small PyQt6 app for Kemono and grew tab by tab, release by release. Its Python and Qt foundation made it large to ship (54 to 82 MB on Windows) and hard to extend with things like downloads that survive a restart, outside file hosts, a watchlist and a single queue. Rather than keep patching it, the whole app was rebuilt as **[Pawchive Downloader](https://github.com/VoxDroid/PawchiveDownloader)**, with a Rust download engine and a native interface (Tauri and Svelte).
+
+Pawchive Downloader keeps what KemonoDownloader does well, including the polite request limits it introduced, and adds what it never had:
+
+- **Much smaller and native:** a Windows download of about 6 MB, with a setup installer, MSI and portable build for Windows, one universal DMG for Apple Silicon and Intel Macs, an AppImage, deb and rpm for Linux, and an APK for Android (8.0 and newer, 64-bit and 32-bit ARM).
+- **More than the three sites:** files that posts share on Mega (decrypted on your computer), Google Drive, Dropbox, Pixeldrain, GoFile and MediaFire are downloaded with the post, and ZIP archives can be unpacked with the passwords the post mentions.
+- **Downloads that don't get stuck:** every file resumes after a pause, a dropped connection or a restart, is checked against the site's SHA-256, and is retried later by itself if it fails. Dead Kemono and Coomer media servers are noticed before a download starts, with the choice to cancel, take thumbnails instead, or queue the full files for later.
+- **Keeping up with creators:** creator search by name, a watchlist that checks for new posts and can download them automatically, read markers, statistics, and files you deleted from disk downloaded again by themselves.
+- **Your downloads at hand:** an offline Library of every image and video in your download folders, by creator and post, with zoom, full screen, a slideshow and video playback.
+- **A browser extension that works with it:** [Pawchive Downloader for the browser](https://github.com/VoxDroid/PawchiveDownloader-BrowserExtension) (Chrome, Edge and Firefox) adds a download panel to every post and creator page and, once paired with a six-digit code, hands its downloads to the app.
+- **Actively developed:** new features and site updates go into Pawchive Downloader from now on.
+
+<p align="center">
+  <a href="https://ko-fi.com/izeno/shop/pawchivedownloader"><img alt="Download Pawchive Downloader for Windows, macOS and Linux" src="assets/svg/pawchive-download-button.svg" width="314" height="59"></a>
+</p>
+
+### $\color{#90a4ae}{\sf{\text{KemonoDownloader and Pawchive Downloader Compared}}}$ <a name="kemonodownloader-and-pawchive-downloader-compared"></a>
+
+| | KemonoDownloader 5.16.0 (legacy) | Pawchive Downloader 2.3.0 |
+| :--- | :--- | :--- |
+| **Status** | Final release; fixes only if something is badly broken | Actively developed |
+| **Built with** | Python and PyQt6 | Rust and Svelte (Tauri), native app |
+| **Windows download** | 54 MB portable EXE, 82 MB MSI | 5.9 MB setup, 7.5 MB portable (zips) |
+| **Installers** | MSI, portable EXE, DMG for Apple Silicon and for Intel, deb, rpm, Arch package | Setup EXE, MSI, portable, universal DMG, AppImage, deb, rpm, Android APK |
+| **Sites** | Kemono, Coomer, Pawchive | Kemono, Coomer, Pawchive, and old kemono.su and coomer.su links |
+| **Finding creators** | Paste a link | Paste a link, or search creators by name (about 100,000 on Pawchive) |
+| **Before downloading** | List a post's files with previews; list a creator's posts | Browse posts with thumbnails, creators with banner and linked accounts, and recent posts per site, with Back and forward; an image and video viewer with zoom and full screen |
+| **Mega, Google Drive, Dropbox, Pixeldrain, GoFile, MediaFire** | No | Yes, Mega decrypted and checked on your computer |
+| **ZIP archives** | Saved as they are | Optionally unpacked, trying the passwords the post mentions |
+| **Download formats** | Separate files | Separate files, one ZIP per post, or thumbnails only |
+| **Interrupted downloads** | Partial file removed and downloaded again | Resumed from where they stopped, even after a restart |
+| **File checks** | Size checked against what the server announced; duplicates skipped by URL | SHA-256 of every file; duplicates skipped by content across posts, creators and sites, and files you deleted downloaded again |
+| **Dead media servers** | Separate Thumbnail Downloader tab | Checked before each download: cancel, thumbnails instead, or queue for later |
+| **Preview-only Pawchive files** | Recognised and skipped, or preview saved | Full file fetched through the post's temporary link |
+| **Failed files** | Retried right away, then given up | Retried right away, then again by themselves after 15 minutes to 3 hours |
+| **Queue** | One queue per tab | One queue: pause, resume, reorder, retry single files; survives a crash or restart |
+| **Filters** | File types, and a post title search in the Creator tab | File types and extensions, keywords, skip words, regular expressions, date range, newest N posts |
+| **File names** | Creator file name template and folder layout | Folder, file and ZIP templates with live preview, words to remove |
+| **Post text and metadata** | Post description (Thumbnail tab) | Description as text or HTML, `post.json`, outside links and passwords, comments, announcements |
+| **Watchlist** | No | Scheduled checks, notifications, automatic downloads |
+| **History and favorites** | Yes | Yes, plus statistics and a check for deleted or moved files |
+| **Looking through your downloads** | Open the folder | An offline Library by creator and post, with zoom, full screen, a slideshow and video playback |
+| **Organizing files you already have** | No | Tools > Organize downloaded files renames and moves them into the folder and file names from Settings, also files saved by KemonoDownloader and other downloaders: recognised by their SHA-256, every move shown first, nothing overwritten, and a run can be undone |
+| **Browser extension** | A standalone extension for single posts (no longer updated) | [Its own extension](https://github.com/VoxDroid/PawchiveDownloader-BrowserExtension) for Chrome, Edge and Firefox, paired with the app |
+| **Running in the background** | No | Tray, start at sign-in, notifications, quit, sleep or shut down when done |
+| **Scheduling and limits** | No | Download window (for example at night), speed limit, free-space guard, keep awake |
+| **Proxy and Tor** | Custom proxy or Tor, with a built-in verified Tor download | System proxy, custom HTTP, HTTPS or SOCKS5 proxy, or Tor |
+| **Portable mode and backup** | Portable EXE; settings kept in your user account | `data` folder next to the program; backup and restore of settings, watchlist, favorites and history |
+| **Languages** | 4 | 9 |
+| **Themes** | 5 dark themes | 6 themes including Light, Match system, and accent colors; six hand-drawn looks (Night ink, Sketchbook, Riso print, Blueprint, Neon, Sticker pack); a blur for sharing the screen |
+
+### $\color{#90a4ae}{\sf{\text{What Happens to KemonoDownloader}}}$ <a name="what-happens-to-kemonodownloader"></a>
+
+- The source code, the releases and the 5.16.0 builds stay available, and the app keeps working as long as the sites don't change in ways that break it.
+- There will be no new features or site updates. Issues and pull requests may still be looked at, but fixes are unlikely unless something is badly broken.
+- Monthly supporters on Ko-fi get Pawchive Downloader builds as part of their support.
+- To switch, install Pawchive Downloader and point it at the same download folder. The two apps keep their settings, history and favorites separately, so those are not moved over. Then Tools > Organize downloaded files in Pawchive Downloader can sort KemonoDownloader's downloads into its own folder and file names: it shows every move before anything happens, never overwrites a file, and can undo the run.
 
 ## $\color{#546e7a}{\sf{\text{Important Notices}}}$ <a name="important-notices"></a>
 
@@ -111,18 +179,18 @@ We strongly encourage users to:
 
 - **Legal Risks**: Downloading content from Kemono.cr, Coomer.st, and Pawchive.pw may violate copyright laws or the terms of service of the original platforms. Users assume all legal risks associated with using this tool.
 - **Dependency on Kemono.cr, Coomer.st, and Pawchive.pw**: KemonoDownloader relies on Kemono.cr, Coomer.st, and Pawchive.pw, which have a history of inconsistent updates and downtime. If these sites become unavailable, this tool will lose its functionality.
-- **Rate Limits and Errors**: Kemono.cr, Coomer.st, and Pawchive.pw may impose rate limits or other restrictions that affect download performance. Pawchive downloads use request pacing and a five-download cap to reduce overload and help prevent transient HTTP 403 responses; this cannot guarantee uninterrupted access or bypass server-side access controls.
+- **Rate Limits and Errors**: Kemono.cr, Coomer.st, and Pawchive.pw may impose rate limits or other restrictions that affect download performance. Pawchive downloads use request pacing and a five-download cap to reduce overload and help prevent transient HTTP 403 responses; this cannot guarantee uninterrupted access or bypass server-side access controls. When a site answers HTTP 429 (Too Many Requests), every request to that site pauses for as long as the site asks (its Retry-After, or a short growing wait) and then carries on by itself.
 
 ### $\color{#90a4ae}{\sf{\text{Site Availability Status}}}$ <a name="site-availability-status"></a>
 
-As of **August 01, 2026**, primary full-resolution media download servers for **Kemono.cr** and **Coomer.st** may experience downtime, rotation, or outages. To ensure users can always archive content, **Pawchive.pw** serves as an alternative full-resolution media source, and the new **Thumbnail Downloader** tab has been introduced. Because thumbnail delivery servers (`img.kemono.cr`, `img.coomer.st`, `img.pawchive.pw`) remain active and operational during media server outages, the Thumbnail Downloader tab allows users to continue downloading post preview images and post text descriptions (`desc_{post_id}.txt`), providing a working fallback option (albeit at thumbnail resolution).
+As of **December 1, 2026**, primary full-resolution media download servers for **Kemono.cr** and **Coomer.st** may experience downtime, rotation, or outages. To ensure users can always archive content, **Pawchive.pw** serves as an alternative full-resolution media source, and the new **Thumbnail Downloader** tab has been introduced. Because thumbnail delivery servers (`img.kemono.cr`, `img.coomer.st`, `img.pawchive.pw`) remain active and operational during media server outages, the Thumbnail Downloader tab allows users to continue downloading post preview images and post text descriptions (`desc_{post_id}.txt`), providing a working fallback option (albeit at thumbnail resolution).
 
 | Site / Server | Status | Last Checked |
 | :--- | :---: | :--- |
-| [Kemono.cr Media Server](https://kemono.cr) | 🔴 Intermittent / Unavailable | August 1, 2026 |
-| [Coomer.st Media Server](https://coomer.st) | 🔴 Intermittent / Unavailable | August 1, 2026 |
-| [Pawchive.pw Media Server](https://pawchive.pw) | 🟢 Available | August 1, 2026 |
-| Thumbnail Delivery Servers (`img.*`) | 🟢 Available | August 1, 2026 |
+| [Kemono.cr Media Server](https://kemono.cr) | 🔴 Unavailable | December 1, 2026 |
+| [Coomer.st Media Server](https://coomer.st) | 🔴 Unavailable | December 1, 2026 |
+| [Pawchive.pw Media Server](https://pawchive.pw) | 🟢 Available | December 1, 2026 |
+| Thumbnail Delivery Servers (`img.*`) | 🟢 Available | December 1, 2026 |
 
 *Note: Status reflects the availability of backend media download servers. Front-end availability and thumbnail servers may vary.*
 
@@ -134,6 +202,9 @@ We are committed to fostering a welcoming and respectful community around Kemono
 - Reporting any violations of the Code of Conduct or security issues to the maintainers via [izeno.contact@gmail.com](mailto:izeno.contact@gmail.com) or by opening a private issue labeled "Code of Conduct Violation" or "Security Violation."
 
 ## $\color{#546e7a}{\sf{\text{Table of Contents}}}$ <a name="table-of-contents"></a>
+- [Moving to Pawchive Downloader](#moving-to-pawchive-downloader)
+  - [KemonoDownloader and Pawchive Downloader Compared](#kemonodownloader-and-pawchive-downloader-compared)
+  - [What Happens to KemonoDownloader](#what-happens-to-kemonodownloader)
 - [Important Notices](#important-notices)
   - [Disclaimer](#disclaimer)
   - [Ethical Use Guidelines](#ethical-use-guidelines)
@@ -148,6 +219,7 @@ We are committed to fostering a welcoming and respectful community around Kemono
   - [Post Downloader Tab](#post-downloader-tab)
   - [Creator Downloader Tab](#creator-downloader-tab)
   - [Thumbnail Downloader Tab](#thumbnail-downloader-tab)
+  - [History Tab](#history-tab)
   - [Settings Tab](#settings-tab)
   - [Help Tab](#help-tab)
 - [Screenshots](#screenshots)
@@ -177,15 +249,23 @@ KemonoDownloader offers a comprehensive set of features designed to efficiently 
 | **URL Import** | Import multiple creator URLs from .txt files for batch processing. |
 | **Fast Mode** | One-click toggle that selects all file categories, locks options, and enables batch URL input for rapid bulk downloading. In Creator Downloader, auto-detects and downloads all posts for each queued creator sequentially. |
 | **Download UI Lock** | All controls are disabled during active downloads (except Cancel and Expand Logs) to prevent accidental changes. |
+| **Download History** | Every finished post, creator and thumbnail download is recorded with files, posts, size, duration and status. Open its folder (with recovery options if the folder was moved or deleted), copy its links, queue it again, or export the list as CSV. Recording can be paused and the history cleared at any time. |
+| **Preview-Only Detection** | Files the site only keeps preview images of are recognised before downloading. A warning window explains them and they are skipped (or their previews saved, if you turn that on) instead of failing with 404 errors. |
+| **Favorites** | Bookmark posts and creators with the star button in the Post or Creator tab, from the history, or by pasting a link. Edit titles and notes, see when each was last downloaded, queue them in one click, and import or export them as a .txt list. |
 
 ### $\color{#90a4ae}{\sf{\text{Performance and Reliability}}}$
 
 | Feature | Description |
 |---------|-------------|
-| **Concurrent Downloads** | Adjustable parallel downloads (1-10 threads) for optimal performance. |
+| **Concurrent Downloads** | Adjustable parallel downloads (1-20 threads) for optimal performance. |
 | **Retry Mechanisms** | Configurable retries for posts fetching, data retrieval, file downloads, and API requests. |
 | **File Deduplication** | Prevents redundant downloads using SQLite-backed URL hashing (auto-migrates from legacy JSON). |
 | **Connection Pooling** | Efficient HTTP connection management with gzip compression support. |
+| **Fast Startup** | The supported-domain list loads from the bundled file and refreshes in the background, so the app never waits on the network to start. |
+| **Lightweight Downloads** | Files are hashed while they download and progress is reported once per percent, keeping memory low and the interface responsive even for multi-gigabyte files. |
+| **Clear Download Reports** | Files missing on the media server are reported once instead of retried, and each download ends with how many files were downloaded, only previews, missing or failed. The History tab keeps the same counts. |
+| **Crash Protection** | An unexpected error shows a dialog with details to report instead of closing the app. |
+| **Safe File Handling** | Server-supplied file names cannot escape the download folder, partial files are removed after a failed download, and large downloads are never reported complete early. |
 
 ### $\color{#90a4ae}{\sf{\text{User Interface and Experience}}}$
 
@@ -194,27 +274,32 @@ KemonoDownloader offers a comprehensive set of features designed to efficiently 
 | **Cross-Platform GUI** | Modern PyQt6 interface for Windows, macOS, and Linux. |
 | **Multilingual Support** | Dynamic language switching between English, Japanese, Korean, and Simplified Chinese. |
 | **Media Playback** | Built-in video and GIF preview with play/pause/seek/volume controls. |
-| **Real-time Logging** | In-app console with progress bars and detailed status updates. |
+| **Real-time Logging** | In-app console with progress bars and detailed status updates, plus a full logs window with search, Copy All and Save that keeps your place while new lines arrive. |
+| **Consistent Design** | One theme styles every tab and window: the same buttons, fields, lists, progress bars and tabs everywhere, with the main action of each screen highlighted. |
+| **Themes** | Five dark colour themes (Midnight, Graphite, Plum, Forest and Ember), chosen in Settings. |
+| **Built-in Guide** | A searchable Help guide covering every tab and setting, a short note at the top of every section explaining what it's for, and tooltips on the controls. |
+| **Smooth Interface** | Tabs are prepared while the intro is showing so Launch is instant; crossfades between screens and tabs, gliding mouse-wheel scrolling, and progress bars that ease to new values. |
 
 ### $\color{#90a4ae}{\sf{\text{Advanced Features}}}$
 
 | Feature | Description |
 |---------|-------------|
-| **Proxy Support** | Tor integration and custom proxy configuration for privacy. |
+| **Proxy Support** | Tor integration and custom proxy configuration. With Tor selected, downloads only go through Tor, and the built-in Tor download is verified against Tor's published checksums. |
 | **Automatic Updates** | Optional version checking with download notifications. |
 | **Organized Storage** | Automatic directory creation (Downloads, Cache, Other Files) with customizable paths. |
-| **User Agent Rotation** | Realistic browser user agents to avoid detection. |
+| **User Agents** | Realistic browser user agents on Kemono and Coomer; on Pawchive the app identifies itself, as the site asks. |
 
 ### $\color{#90a4ae}{\sf{\text{Settings and Customization}}}$
 
 #### $\color{#90a4ae}{\sf{\text{Download Settings}}}$
 | Setting | Description | Default | Range |
 |---------|-------------|---------|-------|
-| Simultaneous Downloads | Number of parallel threads | 5 | 1-10 |
+| Simultaneous Downloads | Number of parallel threads | 5 | 1-20 |
 | Creator Posts Max Attempts | Max attempts to fetch posts | 200 | 1-1000 |
-| Post Data Max Retries | Retries for post data | 7 | 1-50 |
-| File Download Max Retries | Retries for files | 50 | 1-100 |
-| API Request Max Retries | Retries for API calls | 3 | 1-10 |
+| Post Data Max Retries | Retries for post data | 7 | 1-100 |
+| File Download Max Retries | Retries for files | 50 | 1-200 |
+| API Request Max Retries | Retries for API calls | 3 | 1-50 |
+| Save Preview Images | When the site only has a file's preview image, save that preview instead (named like `00501_preview.png`) | Off | On/Off |
 
 #### $\color{#90a4ae}{\sf{\text{Folder Settings}}}$
 - **Base Directory**: Custom root path for downloads
@@ -239,7 +324,7 @@ KemonoDownloader offers a comprehensive set of features designed to efficiently 
 | Platform | Support Details |
 |----------|-----------------|
 | **Windows** | Native .exe builds, portable and installer options |
-| **macOS** | Universal binaries for Intel and Apple Silicon |
+| **macOS** | Builds for Apple Silicon and Intel |
 | **Linux** | Packages for Arch, Fedora, Ubuntu, and other distributions |
 
 ### $\color{#90a4ae}{\sf{\text{Security and Privacy}}}$
@@ -247,11 +332,14 @@ KemonoDownloader offers a comprehensive set of features designed to efficiently 
 | Feature | Description |
 |---------|-------------|
 | **Local Storage** | All data stored locally with user-specified paths |
-| **No Data Collection** | No transmission of user data or download history |
+| **No Data Collection** | No transmission of user data. Download history and favorites stay on your computer in `library.db`; recording can be paused and the history cleared at any time |
 | **HTTPS Only** | Secure connections to Kemono.cr, Coomer.st, and Pawchive.pw APIs |
 | **Ethical Design** | Promotes legal and responsible content access |
 
 ## $\color{#546e7a}{\sf{\text{Browser Extension}}}$ <a name="browser-extension"></a>
+
+> [!NOTE]
+> This extension is part of the legacy project and is no longer updated. Its successor is **[Pawchive Downloader for the browser](https://github.com/VoxDroid/PawchiveDownloader-BrowserExtension)** for Chrome, Edge and Firefox: a download panel on every Pawchive, Kemono and Coomer post and creator page, whole creators, a watchlist and favorites, and, once paired, downloads handed to Pawchive Downloader.
 
 KemonoDownloader also includes a **standalone browser extension** that provides an alternative way to download content directly from your browser. This extension works independently from the desktop application and offers a streamlined experience for individual post downloads.
 
@@ -304,18 +392,19 @@ Kemono Downloader is now packaged using [Briefcase](https://briefcase.readthedoc
 Pre-compiled binaries are available through contributions on **Ko-fi**. If you’d like the convenience of ready-to-run executables instead of building from source, please support the project here: **[Get binaries on Ko-fi](https://ko-fi.com/izeno/shop)**  
 
 #### $\color{#90a4ae}{\sf{\text{Available Binaries}}}$
+From 5.16.0, each build comes as a zip holding the installer, a `README.txt` with install steps, and the license:
 - **Windows**:  
-  - **Portable**: `W-KemonoDownloader-x86_64-Portable.exe`  
-  - **Installer**: `W-KemonoDownloader-x86_64.msi`  
+  - **Installer**: `KemonoDownloader-5.16.0-windows-x64-msi.zip`  
+  - **Portable**: `KemonoDownloader-5.16.0-windows-x64-portable.zip`  
 - **macOS**:  
-  - `M-KemonoDownloader-arm64.dmg` (Apple Silicon)  
-  - `M-KemonoDownloader-x86_64.dmg` (Intel)  
+  - `KemonoDownloader-5.16.0-macos-apple-silicon.zip` (Apple Silicon)  
+  - `KemonoDownloader-5.16.0-macos-intel.zip` (Intel)  
 - **Linux**:  
-  - `L-KemonoDownloader-x86_64.pkg.tar.zst` (Arch-based)  
-  - `L-KemonoDownloader-x86_64.rpm` (Fedora/Red Hat based)  
-  - `L-KemonoDownloader-amd64.deb` (Debian/Ubuntu based)  
+  - `KemonoDownloader-5.16.0-linux-x64-arch.zip` (Arch-based)  
+  - `KemonoDownloader-5.16.0-linux-x64-rpm.zip` (Fedora/Red Hat based)  
+  - `KemonoDownloader-5.16.0-linux-x64-deb.zip` (Debian/Ubuntu based)  
 
-Support ongoing development and get access here: **[Ko-fi Binaries Page](https://ko-fi.com/izeno/shop)**
+Support ongoing development and get access here: **[Ko-fi Binaries Page](https://ko-fi.com/izeno/shop)**. Monthly supporters also get builds of [Pawchive Downloader](#moving-to-pawchive-downloader), KemonoDownloader's successor.
 
 ### $\color{#90a4ae}{\sf{\text{Building with Briefcase (All Platforms)}}}$
 1. Ensure you have **Python 3.9+** installed on your system (Windows, macOS, Linux).
@@ -327,13 +416,18 @@ Support ongoing development and get access here: **[Ko-fi Binaries Page](https:/
 3. Create and activate virtual environment:
     ```bash
     python -m venv .venv
-    .venv/Scripts/activate # Windows 
+    .venv\Scripts\activate # Windows 
     source .venv/bin/activate # Linux
     ```
 4. Install dependencies:
    ```bash
    python -m pip install -r requirements.txt
    ```
+   - **Linux only**: Qt 6.5+ needs the `xcb-cursor` library, which some desktops (for example Linux Mint) don't install by default. If the app fails to start with `Could not load the Qt platform plugin "xcb"`, install it:
+     - **Debian/Ubuntu/Mint**: `sudo apt install libxcb-cursor0`
+     - **Fedora/RHEL**: `sudo dnf install xcb-util-cursor`
+     - **Arch**: `sudo pacman -S xcb-util-cursor`
+     - **openSUSE**: `sudo zypper install libxcb-cursor0`
 5. Build the application:
    - **Windows**: `briefcase build windows`
    - **macOS**: `briefcase build macos`
@@ -347,7 +441,7 @@ Support ongoing development and get access here: **[Ko-fi Binaries Page](https:/
    - **Note**: An internet connection is required to fetch content from Kemono.cr, Coomer.st, and Pawchive.pw.
 
 ## $\color{#546e7a}{\sf{\text{Usage}}}$ <a name="usage"></a>
-Upon launching, you’ll see an introductory screen with a "Launch" button. Click it to enter the main interface, featuring six tabs: **Post Downloader**, **Creator Downloader**, **Thumbnail Downloader**, **Settings**, **Help**, and **Browser Extension**. The in-app Help tab contains a comprehensive user manual.
+Upon launching, you’ll see an introductory screen with a "Launch" button. Click it to enter the main interface, featuring seven tabs: **Post Downloader**, **Creator Downloader**, **Thumbnail Downloader**, **History**, **Settings**, **Help**, and **Browser Extension**. The in-app Help tab contains a comprehensive user manual.
 
 ### $\color{#90a4ae}{\sf{\text{Getting Started}}}$ <a name="getting-started"></a>
 - The application creates default directories (`Downloads`, `Cache`, `Other Files`) in the specified save location.
@@ -380,11 +474,19 @@ Upon launching, you’ll see an introductory screen with a "Launch" button. Clic
   4. Configure "Auto Rename and sort File name by order" and "Download Post Text" options as desired.
   5. Click "Start Download" to archive thumbnails and post text descriptions into organized creator/post folders.
 
+### $\color{#90a4ae}{\sf{\text{History Tab}}}$ <a name="history-tab"></a>
+- **Purpose**: Look back at what you downloaded and keep a list of favorite posts and creators.
+- **How to Use**:
+  1. Open the History tab to see finished downloads; search, filter by type, or sort any column.
+  2. Select rows to open their folder, copy links, add them back to a queue, or save them to Favorites. If a folder no longer exists you can locate it, open its parent folder, or download it again.
+  3. Switch to Favorites to manage saved links: paste a link and press Save, double-click a title or note to edit it, or double-click a row to queue it.
+  4. Untick "Record download history" to pause recording. History and favorites are stored in `library.db` inside the app's "Other Files" folder; removing entries never deletes downloaded files.
+
 ### $\color{#90a4ae}{\sf{\text{Settings Tab}}}$ <a name="settings-tab"></a>
 - **Purpose**: Customize the application’s behavior.
 - **How to Use**:
   1. Set the folder name and save directory for downloads.
-  2. Adjust simultaneous downloads (1-10) using the slider or spinbox.
+  2. Adjust simultaneous downloads (1-20) using the slider or spinbox.
   3. Click "Apply Changes" to save.
 
 ### $\color{#90a4ae}{\sf{\text{Help Tab}}}$ <a name="help-tab"></a>
@@ -421,11 +523,10 @@ Here are previews of the main tabs in Kemono Downloader:
 </table>
 
 ## $\color{#546e7a}{\sf{\text{Releases}}}$ <a name="releases"></a>
-- **Windows**: Pre-compiled `.exe` available in the [Releases section](https://github.com/VoxDroid/KemonoDownloader/releases).
-- **macOS**: Pre-compiled universal `.dmg` (x86_64 and Apple Silicon) available in the [Releases section](https://github.com/VoxDroid/KemonoDownloader/releases).
-- **Linux**: Pre-compiled `.rpm` (for Fedora/Red Hat), `.deb` (for Debian/Ubuntu), or `.pkg.tar.tsz` (for Arch/Pacman) available in the [Releases page](https://github.com/VoxDroid/KemonoDownloader/releases).
-- Check release notes for details on new features, bug fixes, and version updates.
-- The Briefcase-built Python source remains the primary method, supporting all platforms with proper setup.
+- **5.16.0 is the final release.** New versions come from [Pawchive Downloader](#moving-to-pawchive-downloader).
+- **Pre-compiled binaries** for Windows (`.exe`, `.msi`), macOS (`.dmg` for Apple Silicon and Intel) and Linux (`.deb`, `.rpm`, `.pkg.tar.zst`) are available on [Ko-fi](https://ko-fi.com/izeno/shop). See [Pre-Compiled Binaries](#installation) for the full list.
+- The [GitHub Releases page](https://github.com/VoxDroid/KemonoDownloader/releases) has the release notes and source code for every version.
+- Building from source with Briefcase is free and works on every platform; see [Building with Briefcase](#installation).
 
 ## $\color{#546e7a}{\sf{\text{Support}}}$ <a name="support"></a>
 For ways to get help, report issues, or support the project’s development, please see the [Support page](SUPPORT.md).

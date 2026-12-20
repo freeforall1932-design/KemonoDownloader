@@ -1,8 +1,74 @@
+"""The Help tab: a guide to every part of the app, one topic at a time."""
+
+import re
+
+import qtawesome as qta
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import QLabel, QScrollArea, QVBoxLayout, QWidget
+from PyQt6.QtGui import QColor, QFont, QTextCharFormat
+from PyQt6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QTextBrowser,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
 from kemonodownloader.kd_language import translate
+from kemonodownloader.kd_notes import retranslate_notes, tip
+from kemonodownloader.kd_theme import color, set_role
+
+# (title key, body key) for each topic of the guide, in order.
+HELP_SECTIONS = [
+    ("guide_start_title", "guide_start_text"),
+    ("guide_post_title", "guide_post_text"),
+    ("guide_creator_title", "guide_creator_text"),
+    ("guide_thumbnails_title", "guide_thumbnails_text"),
+    ("guide_history_title", "guide_history_text"),
+    ("guide_settings_title", "guide_settings_text"),
+    ("guide_proxy_title", "guide_proxy_text"),
+    ("guide_logs_title", "guide_logs_text"),
+    ("guide_troubleshooting_title", "guide_troubleshooting_text"),
+    ("guide_support_title", "guide_support_text"),
+]
+
+# The icon of each topic, matching the tab it describes where there is one.
+HELP_ICONS = {
+    "guide_start_title": "fa5s.rocket",
+    "guide_post_title": "fa5s.download",
+    "guide_creator_title": "fa5s.user-edit",
+    "guide_thumbnails_title": "fa5s.images",
+    "guide_history_title": "fa5s.history",
+    "guide_settings_title": "fa5s.cog",
+    "guide_proxy_title": "fa5s.user-secret",
+    "guide_logs_title": "fa5s.stream",
+    "guide_troubleshooting_title": "fa5s.tools",
+    "guide_support_title": "fa5s.life-ring",
+}
+
+NAV_WIDTH = 250
+MAX_HIGHLIGHTS = 500
+
+
+def _document_style() -> str:
+    """Styles for a topic's document, in the current theme."""
+    return f"""
+p, li {{ color: {color("TEXT_SOFT")}; }}
+b {{ color: {color("TEXT")}; }}
+h3 {{ color: {color("TEXT")}; margin-top: 16px; margin-bottom: 4px; }}
+a {{ color: {color("INFO")}; text-decoration: none; }}
+li {{ margin-bottom: 4px; }}
+"""
+
+
+def _plain(html: str) -> str:
+    """Text of *html* without tags, for searching."""
+    return re.sub(r"<[^>]+>", " ", html)
 
 
 class HelpTab(QWidget):
@@ -21,220 +87,226 @@ class HelpTab(QWidget):
         """Refresh UI when font changes."""
         self.update_ui_text()
 
+    # ----------------------------------------------------------------- UI --
     def setup_ui(self):
-        # Main layout for the Help tab
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(15, 15, 15, 15)
+        main_layout.setSpacing(12)
 
-        scroll_area = QScrollArea()
-        scroll_area.setWidgetResizable(True)
-        scroll_area.setStyleSheet(
-            """
-            QScrollArea {
-                border: none;
-                background: #2A3B5A;
-                border-radius: 5px;
-            }
-            QScrollBar:vertical {
-                border: none;
-                background: #3A4B6A;
-                width: 10px;
-                margin: 0px 0px 0px 0px;
-                border-radius: 5px;
-            }
-            QScrollBar::handle:vertical {
-                background: #4A5B7A;
-                min-height: 20px;
-                border-radius: 5px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-            }
-        """
+        header = QVBoxLayout()
+        header.setSpacing(2)
+        self.title_label = QLabel()
+        set_role(self.title_label, "title")
+        header.addWidget(self.title_label)
+        self.subtitle_label = QLabel()
+        set_role(self.subtitle_label, "muted")
+        header.addWidget(self.subtitle_label)
+        main_layout.addLayout(header)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+
+        # Topics and search
+        nav_column = QVBoxLayout()
+        nav_column.setSpacing(8)
+        self.search_input = QLineEdit()
+        self.search_input.setFixedWidth(NAV_WIDTH)
+        self.search_input.setClearButtonEnabled(True)
+        self.search_action = self.search_input.addAction(
+            qta.icon("fa5s.search", color=color("TEXT_MUTED")),
+            QLineEdit.ActionPosition.LeadingPosition,
         )
+        self.search_input.textChanged.connect(self._on_search_changed)
+        nav_column.addWidget(self.search_input)
 
-        content_widget = QWidget()
-        self.content_layout = QVBoxLayout(content_widget)
-        self.content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.content_layout.setSpacing(20)
+        self.nav_list = QListWidget()
+        self.nav_list.setFixedWidth(NAV_WIDTH)
+        self.nav_list.setSpacing(2)
+        set_role(self.nav_list, "roomy")
+        for title_key, _body_key in HELP_SECTIONS:
+            item = QListWidgetItem(qta.icon(HELP_ICONS[title_key], color="white"), "")
+            item.setData(Qt.ItemDataRole.UserRole, title_key)
+            self.nav_list.addItem(item)
+        nav_column.addWidget(self.nav_list, stretch=1)
 
+        self.no_results_label = QLabel()
+        set_role(self.no_results_label, "muted")
+        self.no_results_label.setWordWrap(True)
+        self.no_results_label.setFixedWidth(NAV_WIDTH)
+        self.no_results_label.hide()
+        nav_column.addWidget(self.no_results_label)
+        body.addLayout(nav_column)
+
+        # The open topic
+        panel = QFrame()
+        panel.setObjectName("helpPanel")
+        set_role(panel, "card")
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(18, 14, 8, 12)
+        panel_layout.setSpacing(6)
+
+        section_header = QHBoxLayout()
+        self.section_icon = QLabel()
+        section_header.addWidget(self.section_icon)
+        self.section_title = QLabel()
+        set_role(self.section_title, "title")
+        section_header.addWidget(self.section_title, stretch=1)
+        self.section_position = QLabel()
+        set_role(self.section_position, "muted")
+        section_header.addWidget(self.section_position)
+        section_header.addSpacing(10)
+        panel_layout.addLayout(section_header)
+
+        # One document per topic instead of a label per paragraph:
+        # word-wrapped labels are re-measured over and over as a layout
+        # settles, which made this tab slow to build and resize.
+        self.manual = QTextBrowser()
+        self.manual.setOpenExternalLinks(True)
+        self.manual.setFrameShape(QFrame.Shape.NoFrame)
+        self.manual.document().setDefaultStyleSheet(_document_style())
+        set_role(self.manual, "plain")
+        panel_layout.addWidget(self.manual, stretch=1)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 10, 0)
+        self.prev_button = QPushButton(qta.icon("fa5s.chevron-left", color="white"), "")
+        self.prev_button.clicked.connect(lambda: self._step(-1))
+        footer.addWidget(self.prev_button)
+        footer.addStretch()
+        self.next_button = QPushButton(
+            qta.icon("fa5s.chevron-right", color="white"), ""
+        )
+        # Arrow after the text, pointing the way the button goes.
+        self.next_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.next_button.clicked.connect(lambda: self._step(1))
+        footer.addWidget(self.next_button)
+        panel_layout.addLayout(footer)
+
+        body.addWidget(panel, stretch=1)
+        main_layout.addLayout(body, stretch=1)
+
+        self.nav_list.currentRowChanged.connect(self._show_section)
+        self.nav_list.setCurrentRow(0)
+        # Tooltips, for when a section's note isn't enough.
+        tip(self.search_input, "tip_help_search")
         self.update_ui_text()
-
-        scroll_area.setWidget(content_widget)
-        main_layout.addWidget(scroll_area)
-
         self.setMinimumSize(300, 400)
 
+    # ------------------------------------------------------------- topics --
+    def _show_section(self, row: int) -> None:
+        if not 0 <= row < len(HELP_SECTIONS):
+            return
+        title_key, body_key = HELP_SECTIONS[row]
+        self.section_icon.setPixmap(
+            qta.icon(HELP_ICONS[title_key], color=color("INFO")).pixmap(22, 22)
+        )
+        self.section_title.setText(translate(title_key))
+        self.section_position.setText(f"{row + 1} / {len(HELP_SECTIONS)}")
+        self.manual.setHtml(translate(body_key))
+        self.manual.verticalScrollBar().setValue(0)
+        self._highlight_matches()
+        self._update_steps()
+
+    def current_section(self) -> str:
+        """Title key of the topic on show."""
+        return HELP_SECTIONS[max(0, self.nav_list.currentRow())][0]
+
+    def _visible_rows(self):
+        return [
+            row
+            for row in range(self.nav_list.count())
+            if not self.nav_list.item(row).isHidden()
+        ]
+
+    def _step(self, direction: int) -> None:
+        rows = self._visible_rows()
+        current = self.nav_list.currentRow()
+        if current not in rows:
+            return
+        target = rows.index(current) + direction
+        if 0 <= target < len(rows):
+            self.nav_list.setCurrentRow(rows[target])
+
+    def _update_steps(self) -> None:
+        rows = self._visible_rows()
+        current = self.nav_list.currentRow()
+        position = rows.index(current) if current in rows else -1
+        self.prev_button.setEnabled(position > 0)
+        self.next_button.setEnabled(0 <= position < len(rows) - 1)
+
+    # ------------------------------------------------------------- search --
+    def _matches(self, row: int, needle: str) -> bool:
+        title_key, body_key = HELP_SECTIONS[row]
+        haystack = f"{translate(title_key)} {_plain(translate(body_key))}"
+        return needle.casefold() in haystack.casefold()
+
+    def _on_search_changed(self, text: str) -> None:
+        needle = text.strip()
+        first_visible = None
+        for row in range(self.nav_list.count()):
+            visible = not needle or self._matches(row, needle)
+            self.nav_list.item(row).setHidden(not visible)
+            if visible and first_visible is None:
+                first_visible = row
+        self.no_results_label.setVisible(first_visible is None)
+        current = self.nav_list.currentRow()
+        if first_visible is not None and (
+            current < 0 or self.nav_list.item(current).isHidden()
+        ):
+            self.nav_list.setCurrentRow(first_visible)
+        else:
+            self._highlight_matches()
+            self._update_steps()
+
+    def _highlight_matches(self) -> None:
+        needle = self.search_input.text().strip()
+        selections: list[QTextEdit.ExtraSelection] = []
+        if needle:
+            document = self.manual.document()
+            fmt = QTextCharFormat()
+            fmt.setBackground(QColor("#6B5A1E"))
+            fmt.setForeground(QColor(color("TEXT")))
+            cursor = document.find(needle)
+            first = None
+            while not cursor.isNull() and len(selections) < MAX_HIGHLIGHTS:
+                selection = QTextEdit.ExtraSelection()
+                selection.cursor = cursor
+                selection.format = fmt
+                selections.append(selection)
+                if first is None:
+                    first = cursor
+                cursor = document.find(needle, cursor)
+            if first is not None:
+                # Bring the first match into view.
+                self.manual.setTextCursor(first)
+                self.manual.ensureCursorVisible()
+        self.manual.setExtraSelections(selections)
+
+    # ---------------------------------------------------------- language --
     def update_ui_text(self):
-        while self.content_layout.count():
-            item = self.content_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
+        retranslate_notes(self)
+        family = self._get_font_family()
+        self.title_label.setText(translate("help_title"))
+        self.subtitle_label.setText(translate("help_subtitle"))
+        self.search_input.setPlaceholderText(translate("help_search_placeholder"))
+        self.no_results_label.setText(translate("help_no_results"))
+        self.prev_button.setText(translate("help_previous"))
+        self.next_button.setText(translate("help_next"))
+        for row, (title_key, _body_key) in enumerate(HELP_SECTIONS):
+            self.nav_list.item(row).setText(translate(title_key))
 
-        # Title
-        title_label = QLabel(f"<h1>{translate('help_title')}</h1>")
-        title_label.setFont(QFont(self._get_font_family(), 20, QFont.Weight.Bold))
-        title_label.setStyleSheet("color: white; padding: 10px;")
-        title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.content_layout.addWidget(title_label)
-
-        # Introduction
-        intro_label = QLabel(translate("help_intro"))
-        intro_label.setFont(QFont(self._get_font_family(), 12))
-        intro_label.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        intro_label.setWordWrap(True)
-        intro_label.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(intro_label)
-
-        # Section: Getting Started
-        getting_started_title = QLabel(
-            f"<h2>{translate('help_getting_started_title')}</h2>"
-        )
-        getting_started_title.setFont(
-            QFont(self._get_font_family(), 16, QFont.Weight.Bold)
-        )
-        getting_started_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(getting_started_title)
-
-        getting_started_text = QLabel(translate("help_getting_started_text"))
-        getting_started_text.setFont(QFont(self._get_font_family(), 12))
-        getting_started_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        getting_started_text.setWordWrap(True)
-        getting_started_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(getting_started_text)
-
-        # Section: Using the Post Downloader Tab
-        post_downloader_title = QLabel(
-            f"<h2>{translate('help_post_downloader_title')}</h2>"
-        )
-        post_downloader_title.setFont(
-            QFont(self._get_font_family(), 16, QFont.Weight.Bold)
-        )
-        post_downloader_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(post_downloader_title)
-
-        post_downloader_text = QLabel(translate("help_post_downloader_text"))
-        post_downloader_text.setFont(QFont(self._get_font_family(), 12))
-        post_downloader_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        post_downloader_text.setWordWrap(True)
-        post_downloader_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(post_downloader_text)
-
-        # Section: Using the Creator Downloader Tab
-        creator_downloader_title = QLabel(
-            f"<h2>{translate('help_creator_downloader_title')}</h2>"
-        )
-        creator_downloader_title.setFont(
-            QFont(self._get_font_family(), 16, QFont.Weight.Bold)
-        )
-        creator_downloader_title.setStyleSheet(
-            "color: white; padding: 10px 5px 5px 5px;"
-        )
-        self.content_layout.addWidget(creator_downloader_title)
-
-        creator_downloader_text = QLabel(translate("help_creator_downloader_text"))
-        creator_downloader_text.setFont(QFont(self._get_font_family(), 12))
-        creator_downloader_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        creator_downloader_text.setWordWrap(True)
-        creator_downloader_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(creator_downloader_text)
-
-        # Section: Thumbnail Downloader
-        thumbnail_title = QLabel(f"<h2>{translate('help_thumbnail_title')}</h2>")
-        thumbnail_title.setFont(QFont(self._get_font_family(), 16, QFont.Weight.Bold))
-        thumbnail_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(thumbnail_title)
-
-        thumbnail_text = QLabel(translate("help_thumbnail_text"))
-        thumbnail_text.setFont(QFont(self._get_font_family(), 12))
-        thumbnail_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        thumbnail_text.setWordWrap(True)
-        thumbnail_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(thumbnail_text)
-
-        # Section: Pawchive Favorites
-        favorites_title = QLabel(f"<h2>{translate('help_favorites_title')}</h2>")
-        favorites_title.setFont(QFont(self._get_font_family(), 16, QFont.Weight.Bold))
-        favorites_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(favorites_title)
-
-        favorites_text = QLabel(translate("help_favorites_text"))
-        favorites_text.setFont(QFont(self._get_font_family(), 12))
-        favorites_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        favorites_text.setWordWrap(True)
-        favorites_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(favorites_text)
-
-        # Section: Fast Mode
-        fast_mode_title = QLabel(f"<h2>{translate('help_fast_mode_title')}</h2>")
-        fast_mode_title.setFont(QFont(self._get_font_family(), 16, QFont.Weight.Bold))
-        fast_mode_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(fast_mode_title)
-
-        fast_mode_text = QLabel(translate("help_fast_mode_text"))
-        fast_mode_text.setFont(QFont(self._get_font_family(), 12))
-        fast_mode_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        fast_mode_text.setWordWrap(True)
-        fast_mode_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(fast_mode_text)
-
-        # Section: Using the Settings Tab
-        settings_title = QLabel(f"<h2>{translate('help_settings_title')}</h2>")
-        settings_title.setFont(QFont(self._get_font_family(), 16, QFont.Weight.Bold))
-        settings_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(settings_title)
-
-        settings_text = QLabel(translate("help_settings_text"))
-        settings_text.setFont(QFont(self._get_font_family(), 12))
-        settings_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        settings_text.setWordWrap(True)
-        settings_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(settings_text)
-
-        # Section: Using the Help Tab
-        help_tab_title = QLabel(f"<h2>{translate('help_help_tab_title')}</h2>")
-        help_tab_title.setFont(QFont(self._get_font_family(), 16, QFont.Weight.Bold))
-        help_tab_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(help_tab_title)
-
-        help_tab_text = QLabel(translate("help_help_tab_text"))
-        help_tab_text.setFont(QFont(self._get_font_family(), 12))
-        help_tab_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        help_tab_text.setWordWrap(True)
-        help_tab_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(help_tab_text)
-
-        # Section: Troubleshooting
-        troubleshooting_title = QLabel(
-            f"<h2>{translate('help_troubleshooting_title')}</h2>"
-        )
-        troubleshooting_title.setFont(
-            QFont(self._get_font_family(), 16, QFont.Weight.Bold)
-        )
-        troubleshooting_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(troubleshooting_title)
-
-        troubleshooting_text = QLabel(translate("help_troubleshooting_text"))
-        troubleshooting_text.setFont(QFont(self._get_font_family(), 12))
-        troubleshooting_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        troubleshooting_text.setWordWrap(True)
-        troubleshooting_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(troubleshooting_text)
-
-        # Section: Contact and Support
-        support_title = QLabel(f"<h2>{translate('help_support_title')}</h2>")
-        support_title.setFont(QFont(self._get_font_family(), 16, QFont.Weight.Bold))
-        support_title.setStyleSheet("color: white; padding: 10px 5px 5px 5px;")
-        self.content_layout.addWidget(support_title)
-
-        support_text = QLabel(translate("help_support_text"))
-        support_text.setFont(QFont(self._get_font_family(), 12))
-        support_text.setStyleSheet("color: #D0D0D0; padding: 5px;")
-        support_text.setWordWrap(True)
-        support_text.setAlignment(Qt.AlignmentFlag.AlignJustify)
-        self.content_layout.addWidget(support_text)
-
-        self.content_layout.addStretch()
+        self.manual.document().setDefaultFont(QFont(family, 11))
+        # Theme colours, read now so a theme change reaches the guide.
+        self.manual.document().setDefaultStyleSheet(_document_style())
+        if self.search_action is not None:
+            self.search_action.setIcon(
+                qta.icon("fa5s.search", color=color("TEXT_MUTED"))
+            )
+        current = self.nav_list.currentRow()
+        if current >= 0:
+            self._show_section(current)
+        if self.search_input.text().strip():
+            self._on_search_changed(self.search_input.text())
 
     def refresh_ui(self):
         self.update_ui_text()
