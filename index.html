@@ -24,6 +24,13 @@
 <link rel="stylesheet" href="assets/css/language-selector.css">
 </head>
 <body>
+<!-- Legacy notice -->
+<a class="legacy-banner" href="#pawchive">
+    <span class="legacy-badge" data-i18n="legacyBadge">Legacy</span>
+    <span data-i18n="legacyBanner">KemonoDownloader 5.16.0 is the final release. Meet its successor, <strong>Pawchive Downloader</strong></span>
+    <i class="fas fa-arrow-right"></i>
+</a>
+
 <!-- Header Section -->
 <header>
     <div class="animated-bg">
@@ -40,7 +47,7 @@
     </div>
     <img src="assets/img/KemonoDownloader.png" alt="Kemono Downloader" class="app-image floating-element">
     <h1 class="glow-text" data-i18n="appTitle">Kemono Downloader</h1>
-    <p data-i18n="appDescription">A cross-platform Python app built with PyQt6 to download content from Kemono.cr and Coomer.st</p>
+    <p data-i18n="appDescription">A cross-platform Python app built with PyQt6 to download content from Kemono.cr, Coomer.st, and Pawchive.pw</p>
     
     <!-- Language Selector -->
     <div class="language-selector">
@@ -201,11 +208,45 @@
 <!-- Section Separator - New design replacing diagonal dividers -->
 <div class="section-separator"></div>
 
+<!-- Successor Section -->
+<section class="bg-dark-section text-white" id="pawchive">
+    <div class="container section-content">
+        <div class="pawchive-card" data-aos="fade-up">
+            <img src="assets/img/pawchive-downloader.png" alt="Pawchive Downloader" class="pawchive-icon" width="128" height="128">
+            <div class="pawchive-body">
+                <span class="pawchive-kicker" data-i18n="pawchiveKicker">The successor</span>
+                <h2 data-i18n="pawchiveTitle">Meet Pawchive Downloader</h2>
+                <p data-i18n="pawchiveLead">KemonoDownloader is now a legacy project: 5.16.0 is its final release. Pawchive Downloader was rebuilt from scratch as a native app for Windows, macOS, Linux and Android, and downloads from Pawchive, Kemono and Coomer, with much more.</p>
+                <ul class="pawchive-points">
+                    <li data-i18n="pawchivePoint1"><i class="fas fa-feather"></i> About 6 MB instead of 54 to 82 MB</li>
+                    <li data-i18n="pawchivePoint2"><i class="fas fa-link"></i> Downloads the Mega, Google Drive, Dropbox, Pixeldrain, GoFile and MediaFire links that posts share</li>
+                    <li data-i18n="pawchivePoint3"><i class="fas fa-redo"></i> Resumes interrupted downloads and checks every file's SHA-256</li>
+                    <li data-i18n="pawchivePoint4"><i class="fas fa-server"></i> Notices dead media servers and offers thumbnails or a later retry</li>
+                    <li data-i18n="pawchivePoint5"><i class="fas fa-bell"></i> Creator search, a watchlist with notifications, the tray and 9 languages</li>
+                    <li data-i18n="pawchivePoint6"><i class="fas fa-images"></i> An offline Library of everything you downloaded, and a browser extension that hands downloads to the app</li>
+                </ul>
+                <div class="pawchive-actions">
+                    <a href="https://ko-fi.com/izeno/shop/pawchivedownloader" target="_blank" class="pawchive-download">
+                        <img src="assets/svg/pawchive-download-button.svg" alt="Download Pawchive Downloader for Windows, macOS and Linux" width="314" height="59">
+                    </a>
+                    <a href="https://github.com/VoxDroid/PawchiveDownloader" target="_blank" class="btn btn-custom">
+                        <i class="fab fa-github"></i> <span data-i18n="pawchiveGithub">Pawchive Downloader on GitHub</span>
+                    </a>
+                </div>
+                <p class="pawchive-note" data-i18n="pawchiveNote">KemonoDownloader stays available and open source, but new features and site updates now go into Pawchive Downloader. <a href="https://github.com/VoxDroid/KemonoDownloader#moving-to-pawchive-downloader" target="_blank">See the full comparison</a>.</p>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Section Separator -->
+<div class="section-separator"></div>
+
 <!-- Overview Section -->
 <section class="bg-light-section">
     <div class="container section-content">
         <h2 class="text-center" data-aos="fade-up" data-i18n="overviewTitle">Overview</h2>
-        <p class="lead text-center" data-aos="fade-up" data-aos-delay="100" data-i18n="overviewDescription">Kemono Downloader is a versatile Python-based desktop application built with PyQt6, designed to download content from <a href="https://kemono.cr" target="_blank">Kemono.cr</a> and <a href="https://coomer.st" target="_blank">Coomer.st</a>. This tool enables users to archive individual posts or entire creator profiles from services like Patreon, Fanbox, and more, supporting a wide range of file types with customizable settings and advanced features.</p>
+        <p class="lead text-center" data-aos="fade-up" data-aos-delay="100" data-i18n="overviewDescription">Kemono Downloader is a versatile Python-based desktop application built with PyQt6, designed to download content from <a href="https://kemono.cr" target="_blank">Kemono.cr</a>, <a href="https://coomer.st" target="_blank">Coomer.st</a>, and <a href="https://pawchive.pw" target="_blank">Pawchive.pw</a>. This tool enables users to archive individual posts or entire creator profiles from services like Patreon, Fanbox, and more, supporting a wide range of file types with customizable settings and advanced features.</p>
     </div>
 </section>
 
@@ -219,13 +260,13 @@
         
         <div class="notice-box" data-aos="fade-up" data-aos-delay="100">
             <h4><i class="fas fa-exclamation-triangle"></i> <span data-i18n="disclaimerTitle">Disclaimer</span></h4>
-            <p data-i18n="disclaimerText1">KemonoDownloader is a tool designed for personal and educational use only, to assist users in downloading content from Kemono.cr and Coomer.st. The maintainers of this project <strong>do not condone or support the unauthorized distribution of copyrighted material</strong>. Users are solely responsible for ensuring they have the legal right to access and download content from Kemono.cr and Coomer.st, and for complying with all applicable laws, as well as the terms of service of the original platforms from which the content originates (e.g., Patreon, Pixiv Fanbox, Gumroad).</p>
+            <p data-i18n="disclaimerText1">KemonoDownloader is a tool designed for personal and educational use only, to assist users in downloading content from Kemono.cr, Coomer.st, and Pawchive.pw. The maintainers of this project <strong>do not condone or support the unauthorized distribution of copyrighted material</strong>. Users are solely responsible for ensuring they have the legal right to access and download content from Kemono.cr, Coomer.st, and Pawchive.pw, and for complying with all applicable laws, as well as the terms of service of the original platforms from which the content originates (e.g., Patreon, Pixiv Fanbox, Gumroad).</p>
             <p data-i18n="disclaimerText2"><strong>Misuse of this tool to infringe on creators' rights, violate copyright laws, or breach terms of service is strictly prohibited.</strong> The maintainers are not liable for any misuse of KemonoDownloader or any consequences arising from its use, including but not limited to legal action, financial loss, or damage to third parties.</p>
         </div>
         
         <div class="notice-box" data-aos="fade-up" data-aos-delay="200">
             <h4><i class="fas fa-heart"></i> <span data-i18n="ethicalUseTitle">Ethical Use Guidelines</span></h4>
-            <p data-i18n="ethicalUseText1">KemonoDownloader interacts with content from Kemono.cr and Coomer.st, which may include material originally posted on paywalled platforms like Patreon, Pixiv Fanbox, and Gumroad. Many creators on these platforms rely on paid subscriptions for their livelihood. Downloading and redistributing their content without permission can harm their ability to continue creating.</p>
+            <p data-i18n="ethicalUseText1">KemonoDownloader interacts with content from Kemono.cr, Coomer.st, and Pawchive.pw, which may include material originally posted on paywalled platforms like Patreon, Pixiv Fanbox, and Gumroad. Many creators on these platforms rely on paid subscriptions for their livelihood. Downloading and redistributing their content without permission can harm their ability to continue creating.</p>
             <p data-i18n="ethicalUseText2">We strongly encourage users to:</p>
             <ul>
                 <li data-i18n="ethicalUseList1">Use KemonoDownloader responsibly and only for content you have the legal right to access.</li>
@@ -238,14 +279,14 @@
             <h4><i class="fas fa-shield-alt"></i> <span data-i18n="risksTitle">Risks and Limitations</span></h4>
             <ul>
                 <li><strong data-i18n="risksLegalTitle">Legal Risks</strong>: <span data-i18n="risksLegalText">Downloading content from Kemono.cr may violate copyright laws or the terms of service of the original platforms. Users assume all legal risks associated with using this tool.</span></li>
-                <li><strong data-i18n="risksDependencyTitle">Dependency on Kemono.cr and Coomer.st</strong>: <span data-i18n="risksDependencyText">KemonoDownloader relies on Kemono.cr and Coomer.st, which have a history of inconsistent updates and downtime. If these sites become unavailable, this tool will lose its functionality.</span></li>
+                <li><strong data-i18n="risksDependencyTitle">Dependency on Kemono.cr, Coomer.st, and Pawchive.pw</strong>: <span data-i18n="risksDependencyText">KemonoDownloader relies on Kemono.cr, Coomer.st, and Pawchive.pw, which have a history of inconsistent updates and downtime. If these sites become unavailable, this tool will lose its functionality.</span></li>
                 <li><strong data-i18n="risksRateLimitsTitle">Rate Limits and Errors</strong>: <span data-i18n="risksRateLimitsText">Kemono.cr may impose rate limits or other restrictions that affect download performance. The maintainers cannot guarantee uninterrupted access to Kemono.cr's content.</span></li>
             </ul>
         </div>
         
         <div class="notice-box" data-aos="fade-up" data-aos-delay="400">
             <h4><i class="fas fa-users"></i> <span data-i18n="communityTitle">Community Standards</span></h4>
-            <p data-i18n="communityText1">We are committed to fostering a welcoming and respectful community around KemonoDownloader. Please read our <a href="CODE_OF_CONDUCT.md">Code of Conduct</a> to understand the standards we expect from all contributors and users. Key points include:</p>
+            <p data-i18n="communityText1">We are committed to fostering a welcoming and respectful community around KemonoDownloader. Please read our <a href="https://github.com/VoxDroid/KemonoDownloader/blob/main/CODE_OF_CONDUCT.md" target="_blank">Code of Conduct</a> to understand the standards we expect from all contributors and users. Key points include:</p>
             <ul>
                 <li data-i18n="communityList1">Respecting the intellectual property rights of creators.</li>
                 <li data-i18n="communityList2">Refraining from using KemonoDownloader to engage in illegal activities, such as unauthorized distribution of copyrighted material.</li>
@@ -305,7 +346,7 @@
                     </div>
                     <div class="card-body">
                         <h5 class="card-title" data-i18n="featureConcurrentDownloads">Concurrent Downloads</h5>
-                        <p class="card-text" data-i18n="featureConcurrentDownloadsDesc">Adjust the number of simultaneous downloads (1-10) for optimal performance.</p>
+                        <p class="card-text" data-i18n="featureConcurrentDownloadsDesc">Adjust the number of simultaneous downloads (1-20) for optimal performance.</p>
                     </div>
                 </div>
             </div>
@@ -375,7 +416,7 @@
                     </div>
                     <div class="card-body">
                         <h5 class="card-title" data-i18n="featureMultilingualSupport">Multilingual Support</h5>
-                        <p class="card-text" data-i18n="featureMultilingualSupportDesc">Switch between English, Japanese, and Korean languages dynamically.</p>
+                        <p class="card-text" data-i18n="featureMultilingualSupportDesc">Switch between English, Japanese, Korean, and Simplified Chinese dynamically.</p>
                     </div>
                 </div>
             </div>
@@ -398,6 +439,76 @@
                     <div class="card-body">
                         <h5 class="card-title" data-i18n="featureCustomizableSettings">Customizable Settings</h5>
                         <p class="card-text" data-i18n="featureCustomizableSettingsDesc">Tailor save directories, folder names, notifications, and themes to your preference.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="row features-row">
+            <div class="col-md-4" data-aos="zoom-in" data-aos-delay="100">
+                <div class="card h-100 text-center p-4">
+                    <div class="feature-icon-wrapper">
+                        <i class="fas fa-history feature-icon"></i>
+                    </div>
+                    <div class="card-body">
+                        <h5 class="card-title" data-i18n="featureDownloadHistory">Download History</h5>
+                        <p class="card-text" data-i18n="featureDownloadHistoryDesc">See every finished download with its files, size and status, reopen its folder, and queue it again in one click.</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-4" data-aos="zoom-in" data-aos-delay="200">
+                <div class="card h-100 text-center p-4">
+                    <div class="feature-icon-wrapper">
+                        <i class="fas fa-star feature-icon"></i>
+                    </div>
+                    <div class="card-body">
+                        <h5 class="card-title" data-i18n="featureFavorites">Favorites</h5>
+                        <p class="card-text" data-i18n="featureFavoritesDesc">Bookmark posts and creators, add notes, see when you last downloaded them, and import or export your list.</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-4" data-aos="zoom-in" data-aos-delay="300">
+                <div class="card h-100 text-center p-4">
+                    <div class="feature-icon-wrapper">
+                        <i class="fas fa-magic feature-icon"></i>
+                    </div>
+                    <div class="card-body">
+                        <h5 class="card-title" data-i18n="featureSmoothInterface">Smooth Interface</h5>
+                        <p class="card-text" data-i18n="featureSmoothInterfaceDesc">Instant launch, crossfades between tabs, gliding scrolling and easing progress bars.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="row features-row">
+            <div class="col-md-4" data-aos="zoom-in" data-aos-delay="100">
+                <div class="card h-100 text-center p-4">
+                    <div class="feature-icon-wrapper">
+                        <i class="fas fa-eye-slash feature-icon"></i>
+                    </div>
+                    <div class="card-body">
+                        <h5 class="card-title" data-i18n="featurePreviewOnly">Preview-Only Detection</h5>
+                        <p class="card-text" data-i18n="featurePreviewOnlyDesc">Files the site only keeps previews of are explained and skipped, or their previews saved, instead of failing.</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-4" data-aos="zoom-in" data-aos-delay="200">
+                <div class="card h-100 text-center p-4">
+                    <div class="feature-icon-wrapper">
+                        <i class="fas fa-clipboard-list feature-icon"></i>
+                    </div>
+                    <div class="card-body">
+                        <h5 class="card-title" data-i18n="featureDownloadReports">Clear Download Reports</h5>
+                        <p class="card-text" data-i18n="featureDownloadReportsDesc">Every download ends with how many files were downloaded, only previews, missing on the server or failed.</p>
+                    </div>
+                </div>
+            </div>
+            <div class="col-md-4" data-aos="zoom-in" data-aos-delay="300">
+                <div class="card h-100 text-center p-4">
+                    <div class="feature-icon-wrapper">
+                        <i class="fas fa-shield-alt feature-icon"></i>
+                    </div>
+                    <div class="card-body">
+                        <h5 class="card-title" data-i18n="featureCrashProtection">Crash Protection</h5>
+                        <p class="card-text" data-i18n="featureCrashProtectionDesc">Unexpected errors show a dialog with details to report instead of closing the app.</p>
                     </div>
                 </div>
             </div>
@@ -427,24 +538,14 @@
                             <li data-i18n="installStep1">Ensure you have <strong>Python 3.9+</strong> installed on your system (Windows, macOS, Linux).</li>
                             <li data-i18n="installStep2">Clone this repository:<br><pre><code class="language-bash">git clone https://github.com/VoxDroid/KemonoDownloader.git
 cd KemonoDownloader</code></pre></li>
-                            <li data-i18n="installStep3">Install Briefcase and dependencies:<br><pre><code class="bash">pip install briefcase
-pip install -r requirements.txt</code></pre></li>
-                            <li data-i18n="installStep4">Initialize the Briefcase project (if not already set up):<br><pre><code class="bash">briefcase create</code></pre></li>
-                            <li data-i18n="installStep5">Build the application:
-                                <ul>
-                                    <li><strong>Windows</strong>: <code>briefcase build windows</code></li>
-                                    <li><strong>macOS</strong>: <code>briefcase build macos</code></li>
-                                    <li><strong>Linux</strong>: <code>briefcase build linux</code></li>
-                                </ul>
-                            </li>
-                            <li data-i18n="installStep6">Run the application:
-                                <ul>
-                                    <li><strong>Windows</strong>: <code>briefcase run windows</code></li>
-                                    <li><strong>macOS</strong>: <code>briefcase run macos</code></li>
-                                    <li><strong>Linux</strong>: <code>briefcase run linux</code></li>
-                                </ul>
-                            </li>
-                            <p><em data-i18n="installNote">Note</em>: <span data-i18n="installNoteText">An internet connection is required to fetch content from Kemono.cr and Coomer.st.</span></p>
+                            <li data-i18n="installStep3">Create and activate a virtual environment, then install the dependencies (Briefcase is included):<br><pre><code class="bash">python -m venv .venv
+.venv\Scripts\activate        # Windows
+source .venv/bin/activate     # macOS / Linux
+python -m pip install -r requirements.txt</code></pre></li>
+                            <li data-i18n="installStep4">On Linux, Qt 6.5+ also needs the <code>xcb-cursor</code> library. If the app fails to start with <code>Could not load the Qt platform plugin "xcb"</code>, install it:<ul><li><strong>Debian/Ubuntu/Mint</strong>: <code>sudo apt install libxcb-cursor0</code></li><li><strong>Fedora/RHEL</strong>: <code>sudo dnf install xcb-util-cursor</code></li><li><strong>Arch</strong>: <code>sudo pacman -S xcb-util-cursor</code></li><li><strong>openSUSE</strong>: <code>sudo zypper install libxcb-cursor0</code></li></ul></li>
+                            <li data-i18n="installStep5">Build the application:<ul><li><strong>Windows</strong>: <code>briefcase build windows</code></li><li><strong>macOS</strong>: <code>briefcase build macos</code></li><li><strong>Linux</strong>: <code>briefcase build linux</code></li></ul></li>
+                            <li data-i18n="installStep6">Run the application:<ul><li><strong>From source</strong> (recommended): <code>briefcase dev</code></li><li><strong>Windows</strong>: <code>briefcase run windows</code></li><li><strong>macOS</strong>: <code>briefcase run macos</code></li><li><strong>Linux</strong>: <code>briefcase run linux</code></li></ul></li>
+                            <p><em data-i18n="installNote">Note</em>: <span data-i18n="installNoteText">An internet connection is required to fetch content from Kemono.cr, Coomer.st, and Pawchive.pw.</span></p>
                         </ol>
                     </div>
                 </div>
@@ -458,9 +559,9 @@ pip install -r requirements.txt</code></pre></li>
                 <div id="collapseTwo" class="accordion-collapse collapse" aria-labelledby="headingTwo" data-bs-parent="#installationAccordion">
                     <div class="accordion-body">
                         <ul>
-                            <li data-i18n="installWindows"><strong>Windows</strong>: Download the latest <code>.exe</code> (portable) or <code>.msi</code> (installer) tagged with [<strong>W</strong>] for windows, from the <a href="https://github.com/VoxDroid/KemonoDownloader/releases" target="_blank">Releases page</a>. Run the msi installer or use the portable version for no-setup runs.</li>
-                            <li data-i18n="installMacOS"><strong>macOS</strong>: Download the latest universal <code>.dmg</code> (x86_64 and Apple Silicon) tagged with [<strong>M</strong>] for MacOS, from the <a href="https://github.com/VoxDroid/KemonoDownloader/releases" target="_blank">Releases page</a>. Open the DMG, drag the app to Applications, and launch it.</li>
-                            <li data-i18n="installLinux"><strong>Linux</strong>: Download the latest <code>.rpm</code> (for Fedora/Red Hat), <code>.deb</code> (for Debian/Ubuntu), or <code>.pkg.tar.zst</code> (for Arch/Pacman) tagged with [<strong>L</strong>] for Linux, from the <a href="https://github.com/VoxDroid/KemonoDownloader/releases" target="_blank">Releases page</a>. Run the installer and launch the app.</li>
+                            <li data-i18n="installWindows"><strong>Windows</strong>: Download the portable <code>.exe</code> or the <code>.msi</code> installer from the <a href="https://ko-fi.com/izeno/shop" target="_blank">Ko-fi shop</a>. Run the msi installer or use the portable version for no-setup runs.</li>
+                            <li data-i18n="installMacOS"><strong>macOS</strong>: Download the <code>.dmg</code> for Apple Silicon (arm64) or Intel (x86_64) from the <a href="https://ko-fi.com/izeno/shop" target="_blank">Ko-fi shop</a>. Open the DMG, drag the app to Applications, and launch it.</li>
+                            <li data-i18n="installLinux"><strong>Linux</strong>: Download the <code>.deb</code> (Debian/Ubuntu), <code>.rpm</code> (Fedora/Red Hat) or <code>.pkg.tar.zst</code> (Arch) package from the <a href="https://ko-fi.com/izeno/shop" target="_blank">Ko-fi shop</a>. Install the package and launch the app.</li>
                         </ul>
                     </div>
                 </div>
@@ -484,7 +585,7 @@ pip install -r requirements.txt</code></pre></li>
                     <div class="usage-card-content">
                         <ul>
                             <li data-i18n="usageStep1">The application creates default directories (<code>Downloads</code>, <code>Cache</code>, <code>Other Files</code>) in the specified save location.</li>
-                            <li data-i18n="usageStep2">Ensure an active internet connection to access Kemono.cr and Coomer.st content.</li>
+                            <li data-i18n="usageStep2">Ensure an active internet connection to access Kemono.cr, Coomer.st, and Pawchive.pw content.</li>
                             <li data-i18n="usageStep3">Explore the Help tab for detailed instructions and troubleshooting tips.</li>
                         </ul>
                     </div>
@@ -522,7 +623,7 @@ pip install -r requirements.txt</code></pre></li>
                     <div class="usage-card-content">
                         <ol>
                             <li data-i18n="settingsStep1">Set the folder name and save directory for downloads.</li>
-                            <li data-i18n="settingsStep2">Adjust simultaneous downloads (1-10) using the slider or spinbox.</li>
+                            <li data-i18n="settingsStep2">Adjust simultaneous downloads (1-20) using the slider or spinbox.</li>
                             <li data-i18n="settingsStep3">Click "Apply Changes" to save.</li>
                         </ol>
                     </div>
@@ -622,16 +723,20 @@ pip install -r requirements.txt</code></pre></li>
         <h2 class="text-center" data-aos="fade-up" data-i18n="releasesTitle">Releases</h2>
         <div class="row">
             <div class="col-md-12" data-aos="fade-up" data-aos-delay="100">
+                <p class="releases-final" data-i18n="releasesFinal"><strong>5.16.0 is the final release of KemonoDownloader.</strong> New versions come from its successor, <a href="#pawchive">Pawchive Downloader</a>.</p>
                 <ul>
-                    <li data-i18n="releasesWindows"><strong>Windows</strong>: Pre-compiled <code>.exe</code> available in the <a href="https://github.com/VoxDroid/KemonoDownloader/releases" target="_blank">Releases section</a>.</li>
-                    <li data-i18n="releasesMacOS"><strong>macOS</strong>: Pre-compiled universal <code>.dmg</code> (x86_64 and Apple Silicon) available in the <a href="https://github.com/VoxDroid/KemonoDownloader/releases" target="_blank">Releases section</a>.</li>
-                    <li data-i18n="releasesLinux"><strong>Linux</strong>: Pre-compiled <code>.rpm</code> (for Fedora/Red Hat), <code>.deb</code> (for Debian/Ubuntu), or <code>.pkg.tar.tsz</code> (for Arch/Pacman) available in the <a href="https://github.com/VoxDroid/KemonoDownloader/releases" target="_blank">Releases page</a>.</li>
+                    <li data-i18n="releasesWindows"><strong>Windows</strong>: Portable <code>.exe</code> and <code>.msi</code> installer builds are available on <a href="https://ko-fi.com/izeno/shop" target="_blank">Ko-fi</a>.</li>
+                    <li data-i18n="releasesMacOS"><strong>macOS</strong>: <code>.dmg</code> builds for Apple Silicon and Intel are available on <a href="https://ko-fi.com/izeno/shop" target="_blank">Ko-fi</a>.</li>
+                    <li data-i18n="releasesLinux"><strong>Linux</strong>: <code>.deb</code> (Debian/Ubuntu), <code>.rpm</code> (Fedora/Red Hat) and <code>.pkg.tar.zst</code> (Arch) packages are available on <a href="https://ko-fi.com/izeno/shop" target="_blank">Ko-fi</a>.</li>
                 </ul>
-                <p data-i18n="releasesDesc">Check release notes for details on new features, bug fixes, and version updates. The Briefcase-built Python source remains the primary method, supporting all platforms with proper setup.</p>
+                <p data-i18n="releasesDesc">The <a href="https://github.com/VoxDroid/KemonoDownloader/releases" target="_blank">GitHub Releases page</a> has the release notes and source code for every version. Building from source with Briefcase is free and works on all platforms.</p>
                 
-                <div class="text-center mt-4">
-                    <a href="https://sourceforge.net/projects/kemonodownloader/files/latest/download" class="btn btn-custom" data-aos="zoom-in" data-aos-delay="200">
-                        <i class="fas fa-download"></i> <span data-i18n="downloadLatestRelease">Download Latest Release</span>
+                <div class="release-buttons mt-4" data-aos="zoom-in" data-aos-delay="200">
+                    <a href="https://ko-fi.com/izeno/shop" target="_blank">
+                        <img src="assets/svg/download-button.svg" alt="Download KemonoDownloader for Windows, macOS and Linux" width="296" height="59">
+                    </a>
+                    <a href="#pawchive">
+                        <img src="assets/svg/pawchive-download-button.svg" alt="Download Pawchive Downloader for Windows, macOS and Linux" width="314" height="59">
                     </a>
                 </div>
             </div>
@@ -648,7 +753,7 @@ pip install -r requirements.txt</code></pre></li>
         <div class="row">
             <div class="col-md-6" data-aos="fade-right" data-aos-delay="100">
                 <h2 class="text-center" data-i18n="supportTitle">Support</h2>
-                <p data-i18n="supportDesc">For ways to get help, report issues, or support the project's development, please see the <a href="SUPPORT.md">Support page</a>.</p>
+                <p data-i18n="supportDesc">For ways to get help, report issues, or support the project's development, please see the <a href="https://github.com/VoxDroid/KemonoDownloader/blob/main/SUPPORT.md" target="_blank">Support page</a>.</p>
                 <ul>
                     <li data-i18n="supportInApp"><strong>In-App Help</strong>: The Help tab contains a comprehensive user manual.</li>
                     <li data-i18n="supportGitHub"><strong>GitHub Discussions</strong>: Engage with the community on the <a href="https://github.com/VoxDroid/KemonoDownloader/discussions" target="_blank">Discussions tab</a>.</li>
@@ -658,7 +763,7 @@ pip install -r requirements.txt</code></pre></li>
             </div>
             <div class="col-md-6" data-aos="fade-left" data-aos-delay="100">
                 <h2 class="text-center" data-i18n="contributingTitle">Contributing</h2>
-                <p data-i18n="contributingDesc">Kemono Downloader is open-source, and contributions are encouraged! Please read our <a href="CONTRIBUTING.md">Contributing Guidelines</a> for details on how to get involved, submit pull requests, and suggest features. All contributors are expected to adhere to our <a href="CODE_OF_CONDUCT.md">Code of Conduct</a>.</p>
+                <p data-i18n="contributingDesc">Kemono Downloader is open-source, and contributions are encouraged! Please read our <a href="https://github.com/VoxDroid/KemonoDownloader/blob/main/CONTRIBUTING.md" target="_blank">Contributing Guidelines</a> for details on how to get involved, submit pull requests, and suggest features. All contributors are expected to adhere to our <a href="https://github.com/VoxDroid/KemonoDownloader/blob/main/CODE_OF_CONDUCT.md" target="_blank">Code of Conduct</a>.</p>
                 <ol>
                     <li data-i18n="contributingStep1">Fork the repository on <a href="https://github.com/VoxDroid/KemonoDownloader" target="_blank">GitHub</a>.</li>
                     <li data-i18n="contributingStep2">Create a branch for your feature or fix.</li>
@@ -679,7 +784,7 @@ pip install -r requirements.txt</code></pre></li>
         <div class="row">
             <div class="col-md-6" data-aos="fade-right" data-aos-delay="100">
                 <h2 class="text-center" data-i18n="licenseTitle">License</h2>
-                <p data-i18n="licenseDesc">This project is licensed under the <a href="LICENSE">MIT License</a>. Use, modify, and distribute it freely per the license terms.</p>
+                <p data-i18n="licenseDesc">This project is licensed under the <a href="https://github.com/VoxDroid/KemonoDownloader/blob/main/LICENSE" target="_blank">MIT License</a>. Use, modify, and distribute it freely per the license terms.</p>
             </div>
             <div class="col-md-6" data-aos="fade-left" data-aos-delay="100">
                 <h2 class="text-center" data-i18n="dependenciesTitle">Dependencies</h2>
@@ -690,8 +795,11 @@ pip install -r requirements.txt</code></pre></li>
                     <li data-i18n="dependencyBS4"><code>beautifulsoup4</code> (for HTML parsing)</li>
                     <li data-i18n="dependencyQtAwesome"><code>qtawesome</code> (for icons)</li>
                     <li data-i18n="dependencyBriefcase"><code>briefcase</code> (for packaging the app)</li>
+                    <li data-i18n="dependencyPackaging"><code>packaging</code> (for update checks)</li>
+                    <li data-i18n="dependencyFakeUserAgent"><code>fake-useragent</code> (for browser user agents)</li>
+                    <li data-i18n="dependencyPySocks"><code>PySocks</code> (for SOCKS and Tor proxies)</li>
                 </ul>
-                <p data-i18n="dependenciesNote">Create a <code>requirements.txt</code> file with these dependencies and run <code>pip install -r requirements.txt</code>.</p>
+                <p data-i18n="dependenciesNote">All of these are listed in <code>requirements.txt</code>; install them with <code>python -m pip install -r requirements.txt</code>.</p>
             </div>
         </div>
     </div>

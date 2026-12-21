@@ -1,20 +1,16 @@
 import asyncio
-import ctypes
+import concurrent.futures
 import gzip
 import hashlib
 import json
-import locale
 import os
-import re
 import threading
 import time
-from typing import Optional
 from urllib.parse import parse_qs, urlparse
 
 import qtawesome as qta
 import requests
 from bs4 import BeautifulSoup
-from fake_useragent import UserAgent
 from PyQt6.QtCore import QByteArray, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
@@ -37,7 +33,6 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from requests.adapters import HTTPAdapter  # type: ignore[import]
 
 from kemonodownloader import pawchive, pawchive_files
 from kemonodownloader.domain_config import (
@@ -47,173 +42,125 @@ from kemonodownloader.domain_config import (
     to_thumbnail_url,
 )
 from kemonodownloader.download_policy import (
+    PREVIEW_MAX_RATE_LIMIT_WAIT,
+    RequestCancelled,
     acquire_pawchive_download,
+    backoff_pause,
     get_request_headers,
+    is_rate_limit_error,
+    is_rate_limited,
+    is_transient_status,
+    polite_get,
     release_pawchive_download,
 )
+from kemonodownloader.download_utils import (
+    DOWNLOAD_CHUNK_SIZE,
+    IncompleteDownloadError,
+    PreviewOnlyFile,
+    ProgressTracker,
+    ThreadSettings,
+    abbreviate,
+    checked_extensions,
+    create_connection_guard,
+    direct_download_url,
+    direct_url_for,
+    extension_allowed,
+    filename_from_url,
+    forget_direct_url,
+    is_missing_file_error,
+    iter_post_file_entries,
+    md5_file,
+    preview_image_url,
+    rate_limit_gave_up,
+    rate_limit_reporter,
+    remember_direct_url,
+    response_content_length,
+    sanitize_filename,
+    save_preview_images_enabled,
+    wait_for_workers,
+)
 from kemonodownloader.hash_db import HashDB
+from kemonodownloader.history_store import (
+    KIND_CREATOR,
+    QUEUE_ADDED,
+    QUEUE_BUSY,
+    QUEUE_DUPLICATE,
+    QUEUE_INVALID,
+    HistoryEntry,
+    HistoryStore,
+    download_status,
+    link_kind,
+    normalize_link,
+)
 from kemonodownloader.kd_language import translate
-
-# Worker threads may stream large files. A 30s is_alive() poll let QThread.run()
-# return while daemons were still alive (risking "QThread destroyed while running").
-WORKER_JOIN_TIMEOUT_SECONDS = 180
-
-
-class ThreadSettings:
-    """Settings container for thread operations"""
-
-    def __init__(
-        self,
-        creator_posts_max_attempts,
-        post_data_max_retries,
-        file_download_max_retries,
-        api_request_max_retries,
-        simultaneous_downloads,
-        settings_tab=None,
-    ):
-        self.creator_posts_max_attempts = creator_posts_max_attempts
-        self.post_data_max_retries = post_data_max_retries
-        self.file_download_max_retries = file_download_max_retries
-        self.api_request_max_retries = api_request_max_retries
-        self.simultaneous_downloads = simultaneous_downloads
-        self.settings_tab = settings_tab
-
-
-try:
-    locale.setlocale(locale.LC_ALL, "")
-except locale.Error:
-    locale.setlocale(locale.LC_ALL, "C")
-
-if hasattr(ctypes, "windll"):
-    lcid = ctypes.windll.kernel32.GetUserDefaultLCID()
-    system_language = locale.windows_locale.get(lcid, "en_US")
-else:
-    locale_info = locale.getlocale(locale.LC_CTYPE)
-    system_language = locale_info[0] if locale_info and locale_info[0] else "en_US"
-
-system_language = system_language.replace("_", "-")
-accept_language = f"{system_language},en;q=0.9"
-
-_user_agent: Optional[str] = None
-
-
-def get_user_agent() -> str:
-    global _user_agent
-    if _user_agent is None:
-        try:
-            ua = UserAgent()
-            _user_agent = ua.chrome
-        except Exception:
-            _user_agent = (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36"
-            )
-    assert _user_agent is not None
-    return _user_agent
-
+from kemonodownloader.kd_logs import (
+    LogsWindowBase,
+    format_log_line,
+    log_level_shown,
+    message_level,
+)
+from kemonodownloader.kd_motion import SmoothProgressBar
+from kemonodownloader.kd_network import (  # noqa: F401  (re-exported)
+    _thread_local,
+    accept_language,
+    get_headers,
+    get_session,
+    get_user_agent,
+)
+from kemonodownloader.kd_notes import retranslate_notes, tip, tips, with_note
+from kemonodownloader.kd_preview_notice import MissingFilesNotice, PreviewOnlyNotice
+from kemonodownloader.kd_theme import set_progress_state, set_role, style_row
 
 # get_domain_config is imported from domain_config; re-exported for
 # any callers that import it directly from this module.
 __all__ = ["get_domain_config", "get_domains"]
 
 
-# Default headers (will be updated per request based on domain)
-def _build_headers() -> dict:
-    # Use the first/default domain's referer for the generic header set
-    default_referer = get_domain_config("")["referer"]
-    return {
-        "User-Agent": get_user_agent(),
-        "Referer": default_referer,
-        "Accept": "text/css",
-        "Accept-Language": accept_language,
-        "Accept-Encoding": "gzip, deflate",
-        "Connection": "keep-alive",
-        "Upgrade-Insecure-Requests": "1",
-    }
-
-
-HEADERS = None  # Built lazily via get_headers()
-
-
-def get_headers() -> dict:
-    global HEADERS
-    if HEADERS is None:
-        HEADERS = _build_headers()
-    return HEADERS
-
-
 # API_BASE kept for backwards compatibility; resolves to first domain's api_base
 API_BASE = get_domain_config("")["api_base"]
 
 
-# Thread-local storage for per-thread sessions.
-# Using a shared session across ThreadPoolExecutor workers causes
-# concurrent SSL handshakes through the same connection pool, which
-# triggers access-violation crashes on Windows (Python 3.14 / OpenSSL).
-# Giving each thread its own session avoids the problem entirely.
-_thread_local = threading.local()
+def _thread_log(thread):
+    """A ``(message, level)`` logger for a download thread's workers."""
+    return lambda message, level="INFO": thread._safe_emit(thread.log, message, level)
 
 
-def get_session(settings_tab=None):
-    """Get or create a per-thread requests session with connection pooling.
+def _give_up_file(thread, file_url, file_index, full_path, reason):
+    """Count *file_url* as failed, with no partial file left behind."""
+    with thread.failed_files_lock:
+        thread.failed_files[file_url] = reason
+    try:
+        if os.path.exists(full_path):
+            os.remove(full_path)
+    except OSError:
+        pass
+    thread._safe_emit(thread.file_progress, file_index, 0)
+    thread._safe_emit(thread.file_completed, file_index, file_url, False)
+    thread.check_post_completion(file_url)
 
-    Each thread receives its own ``requests.Session`` (and connection pool)
-    so that concurrent SSL handshakes never share underlying OpenSSL state,
-    preventing access-violation crashes on Windows.
+
+# Why a page of a creator's post list couldn't be read (_fetch_posts_page).
+PAGE_CANCELLED = "cancelled"
+PAGE_RATE_LIMITED = "rate_limited"
+PAGE_FAILED = "failed"
+PAGE_UNSUPPORTED = "unsupported"
+
+
+def _wait_for_thread_exit(thread, timeout_ms=5000):
+    """Block until ``thread`` has returned from run().
+
+    Several worker threads declare their own ``finished`` signal, which hides
+    QThread.finished and is emitted from inside run(), so the thread is still
+    running when cleanup slots connected to it fire. Destroying a running
+    QThread (deleteLater, or dropping the last reference) aborts the process.
     """
-    session: Optional[requests.Session] = getattr(_thread_local, "session", None)
-    if session is None:
-        session = requests.Session()
-        # Disable automatic environment/registry proxy lookup.
-        # On Windows, concurrent threads calling proxy_bypass_registry
-        # via winreg cause "access violation" crashes.  The app manages
-        # its own proxy settings through the Settings tab instead.
-        session.trust_env = False
-        # Configure connection pool (per-thread, so modest sizes suffice)
-        adapter = HTTPAdapter(
-            pool_connections=10, pool_maxsize=10, max_retries=3, pool_block=False
-        )
-        session.mount("http://", adapter)
-        session.mount("https://", adapter)
-        _thread_local.session = session
-
-    # Set proxies if settings_tab is provided
-    if settings_tab:
-        proxies = settings_tab.get_proxy_settings()
-        if proxies:
-            # Check if this is a SOCKS proxy
-            is_socks = any(
-                proxy_url.startswith(("socks4://", "socks5://", "socks5h://"))
-                for proxy_url in proxies.values()
-            )
-            if is_socks:
-                # Reuse a per-thread SOCKS session to avoid creating one
-                # on every call while still keeping threads isolated.
-                socks_session: Optional[requests.Session] = getattr(
-                    _thread_local, "socks_session", None
-                )
-                if socks_session is None:
-                    socks_session = requests.Session()
-                    socks_session.trust_env = False
-                    socks_adapter = HTTPAdapter(
-                        pool_connections=5,
-                        pool_maxsize=5,
-                        max_retries=3,
-                        pool_block=False,
-                    )
-                    socks_session.mount("http://", socks_adapter)
-                    socks_session.mount("https://", socks_adapter)
-                    _thread_local.socks_session = socks_session
-                socks_session.proxies.update(proxies)
-                return socks_session
-            else:
-                # For HTTP proxies, use the per-thread session
-                session.proxies.update(proxies)
-        else:
-            session.proxies.clear()
-
-    return session
+    if not isinstance(thread, QThread):
+        return
+    try:
+        if thread.isRunning():
+            thread.wait(timeout_ms)
+    except RuntimeError:
+        pass  # C++ object already deleted
 
 
 class PreviewThread(QThread):
@@ -244,28 +191,30 @@ class PreviewThread(QThread):
                     return
 
             try:
-                response = get_session(self.settings_tab).get(
-                    self.url, headers=get_headers(), stream=True
+                # Pawchive's file server rejects browser user agents (HTTP
+                # 403), so previews need the same identifiable agent as
+                # downloads. A preview is waiting on screen: give up on a
+                # long rate limit at once instead of leaving it spinning.
+                response = polite_get(
+                    get_session(self.settings_tab),
+                    self.url,
+                    max_wait=PREVIEW_MAX_RATE_LIMIT_WAIT,
+                    max_rate_limit_retries=1,
+                    headers=get_request_headers(get_headers(), self.url),
+                    stream=True,
+                    timeout=(30, 30),
                 )
                 response.raise_for_status()
-                header = response.headers.get("content-length")
-                try:
-                    total_size = int(header) if header is not None else 0
-                except Exception:
-                    total_size = 0
-                self.total_size = total_size
+                self.total_size = response_content_length(response)
+                tracker = ProgressTracker(self.total_size)
                 downloaded_data = bytearray()
-                for chunk in response.iter_content(chunk_size=8192):
+                for chunk in response.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
                     if chunk:
                         downloaded_data.extend(chunk)
                         self.downloaded_size += len(chunk)
-                        if self.total_size > 0:
-                            progress = int(
-                                (self.downloaded_size / self.total_size) * 100
-                            )
-                        else:
-                            progress = 0
-                        self.progress.emit(min(progress, 100))
+                        progress = tracker.advance(len(chunk))
+                        if progress is not None:
+                            self.progress.emit(progress)
                 pixmap = QPixmap()
                 if not pixmap.loadFromData(QByteArray(bytes(downloaded_data))):
                     self.error.emit(
@@ -303,9 +252,6 @@ class ImageModal(QDialog):
         self._label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._layout.addWidget(self._label)
         self._progress_bar = QProgressBar()
-        self._progress_bar.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; } QProgressBar::chunk { background: #4A5B7A; }"
-        )
         self._layout.addWidget(self._progress_bar)
         self.setLayout(self._layout)
 
@@ -350,6 +296,124 @@ class PostDetectionThread(QThread):
 
     def stop(self):
         self.is_running = False
+
+    def _fetch_posts_page(self, urls, have_posts):
+        """Fetch one page of the post list, trying each URL format in *urls*.
+
+        Returns ``(response, None, "")`` on success, else ``(None, outcome,
+        detail)`` with outcome one of:
+
+        * ``PAGE_CANCELLED``: the user cancelled.
+        * ``PAGE_RATE_LIMITED``: the site kept answering 429 after the
+          shared cooldowns. A 429 says nothing about the URL format, so the
+          other formats are not tried: they would only be more requests
+          during the cooldown.
+        * ``PAGE_FAILED``: server errors or network failures that persisted
+          through every retry round; *detail* names the last one.
+        * ``PAGE_UNSUPPORTED``: every format gave a definite "no" (e.g. 400
+          or 404). Past the first page that is how the list ends.
+        """
+        session = get_session(self.settings.settings_tab)
+        report = rate_limit_reporter(self.log.emit)
+        rounds = max(1, int(getattr(self.settings, "api_request_max_retries", 3) or 1))
+        detail = ""
+        for round_index in range(rounds):
+            transient = False
+            for url in urls:
+                if not self.is_running:
+                    return None, PAGE_CANCELLED, ""
+                self.log.emit(
+                    translate("log_debug", translate("trying_endpoint", url)), "DEBUG"
+                )
+                headers = {
+                    "User-Agent": get_user_agent(),
+                    "Accept": "text/css",
+                    "Accept-Language": accept_language,
+                    "Connection": "keep-alive",
+                    "Cache-Control": "max-age=0",
+                    "Referer": self.domain_config["referer"],
+                }
+                try:
+                    response = polite_get(
+                        session,
+                        url,
+                        is_running=lambda: self.is_running,
+                        on_rate_limited=report,
+                        headers=headers,
+                        timeout=15,
+                    )
+                except RequestCancelled:
+                    return None, PAGE_CANCELLED, ""
+                except requests.RequestException as error:
+                    transient = True
+                    detail = str(error)
+                    self.log.emit(
+                        translate(
+                            "log_debug",
+                            translate(
+                                (
+                                    "endpoint_unavailable_likely_end"
+                                    if have_posts
+                                    else "endpoint_error_with_exception"
+                                ),
+                                url,
+                                str(error),
+                            ),
+                        ),
+                        "DEBUG",
+                    )
+                    continue
+                status = response.status_code
+                if status == 200:
+                    self.log.emit(
+                        translate("log_info", translate("endpoint_successful", url)),
+                        "INFO",
+                    )
+                    return response, None, ""
+                if is_rate_limited(response):
+                    return None, PAGE_RATE_LIMITED, f"HTTP {status}"
+                if is_transient_status(status):
+                    transient = True
+                    detail = f"HTTP {status}"
+                if have_posts:
+                    message = translate(
+                        "endpoint_returned_status_likely_end", status, url
+                    )
+                else:
+                    message = translate("endpoint_failed_with_status", url, status)
+                self.log.emit(translate("log_debug", message), "DEBUG")
+            if not transient:
+                return None, PAGE_UNSUPPORTED, ""
+            if round_index + 1 < rounds and not backoff_pause(
+                round_index, lambda: self.is_running
+            ):
+                return None, PAGE_CANCELLED, ""
+        return None, PAGE_FAILED, detail
+
+    def _report_unfinished_list(self, outcome, detail, creator_id, url, post_count):
+        """Log why loading stopped before a page could be read."""
+        if outcome == PAGE_UNSUPPORTED and post_count:
+            # Past the first page a definite "no" from every format is how
+            # the list ends.
+            message = translate("reached_last_page", creator_id, post_count)
+            self.log.emit(translate("log_info", message), "INFO")
+            return
+        if outcome == PAGE_RATE_LIMITED:
+            if post_count:
+                message = translate("post_list_incomplete_rate_limited", post_count)
+                self.log.emit(translate("log_warning", message), "WARNING")
+            else:
+                message = rate_limit_gave_up(url, self.url)
+                self.log.emit(translate("log_error", message), "ERROR")
+            return
+        if outcome == PAGE_FAILED and post_count:
+            message = translate("post_list_incomplete_error", post_count, detail)
+            self.log.emit(translate("log_warning", message), "WARNING")
+            return
+        message = translate("all_api_endpoints_failed", creator_id)
+        if detail:
+            message = f"{message} ({detail})"
+        self.log.emit(translate("log_error", message), "ERROR")
 
     def run(self):
         try:
@@ -406,12 +470,12 @@ class PostDetectionThread(QThread):
                 "log_debug",
                 translate("parsed_url_service_creator", service, creator_id),
             ),
-            "INFO",
+            "DEBUG",
         )
 
         base_api_url = f"{self.domain_config['api_base']}/{service}/user/{creator_id}"
         self.log.emit(
-            translate("log_debug", translate("base_api_url", base_api_url)), "INFO"
+            translate("log_debug", translate("base_api_url", base_api_url)), "DEBUG"
         )
 
         # Parse query parameters
@@ -471,121 +535,22 @@ class PostDetectionThread(QThread):
                 alt_suffix_4 += f"&q={search_query}"
             alternative_urls.append(f"{base_api_url}{alt_suffix_4}")
 
-            success = False
-            response = None
-            likely_last_page = len(all_posts) > 0 and len(all_posts) % page_size != 0
-
-            for alt_url in alternative_urls:
-                if not self.is_running:
-                    return
-                self.log.emit(
-                    translate("log_debug", translate("trying_endpoint", alt_url)),
-                    "DEBUG",
+            response, failure, detail = self._fetch_posts_page(
+                alternative_urls, have_posts=len(all_posts) > 0
+            )
+            if failure == PAGE_CANCELLED:
+                return
+            if response is None:
+                self._report_unfinished_list(
+                    failure, detail, creator_id, alternative_urls[0], len(all_posts)
                 )
-
-                fallback_headers = {
-                    "User-Agent": get_user_agent(),
-                    "Accept": "text/css",
-                    "Accept-Language": accept_language,
-                    "Connection": "keep-alive",
-                    "Cache-Control": "max-age=0",
-                    "Referer": self.domain_config["referer"],
-                }
-
-                try:
-                    alt_response = get_session(self.settings.settings_tab).get(
-                        alt_url, headers=fallback_headers, timeout=15
-                    )
-                    if alt_response.status_code == 200:
-                        response = alt_response
-                        self.log.emit(
-                            translate(
-                                "log_info", translate("endpoint_successful", alt_url)
-                            ),
-                            "INFO",
-                        )
-                        success = True
-                        break
-                    else:
-                        if likely_last_page or len(all_posts) > 0:
-                            self.log.emit(
-                                translate(
-                                    "log_debug",
-                                    translate(
-                                        "endpoint_returned_status_likely_end",
-                                        alt_response.status_code,
-                                        alt_url,
-                                    ),
-                                ),
-                                "DEBUG",
-                            )
-                        else:
-                            self.log.emit(
-                                translate(
-                                    "log_debug",
-                                    translate(
-                                        "endpoint_failed_with_status",
-                                        alt_url,
-                                        alt_response.status_code,
-                                    ),
-                                ),
-                                "DEBUG",
-                            )
-                except requests.RequestException as alt_e:
-                    if likely_last_page or len(all_posts) > 0:
-                        self.log.emit(
-                            translate(
-                                "log_debug",
-                                translate(
-                                    "endpoint_unavailable_likely_end",
-                                    alt_url,
-                                    str(alt_e),
-                                ),
-                            ),
-                            "DEBUG",
-                        )
-                    else:
-                        self.log.emit(
-                            translate(
-                                "log_debug",
-                                translate(
-                                    "endpoint_error_with_exception", alt_url, str(alt_e)
-                                ),
-                            ),
-                            "DEBUG",
-                        )
-
-            if not success:
-                if len(all_posts) > 0:
-                    self.log.emit(
-                        translate(
-                            "log_info",
-                            translate("reached_last_page", creator_id, len(all_posts)),
-                        ),
-                        "INFO",
-                    )
-                    break
-                else:
-                    self.log.emit(
-                        translate(
-                            "log_error",
-                            translate("all_api_endpoints_failed", creator_id),
-                        ),
-                        "ERROR",
-                    )
-                    break
+                break
 
             if not self.is_running:
                 return
 
             response_text = ""
             try:
-
-                if response is None:  # pragma: no cover
-                    self.log.emit("No response received from any endpoint", "ERROR")
-                    attempt += 1
-                    continue
-
                 is_gzipped = response.content[:2] == b"\x1f\x8b"
 
                 if is_gzipped:
@@ -798,6 +763,22 @@ class PostDetectionThread(QThread):
             offset += page_size
             attempt += 1
             time.sleep(0.5)
+        else:
+            # The loop ran out of pages without reaching the end of the list
+            # (no break): the creator may have more posts than the limit.
+            if self.is_running and attempt > max_attempts:
+                self.log.emit(
+                    translate(
+                        "log_warning",
+                        translate(
+                            "post_list_page_limit",
+                            max_attempts,
+                            len(all_posts),
+                            translate("creator_posts_max_attempts").rstrip(":："),
+                        ),
+                    ),
+                    "WARNING",
+                )
 
         if self.is_running:
             detected_posts = []
@@ -869,18 +850,6 @@ class PostPopulationThread(QThread):
         for post_title, (post_id, thumbnail_url) in self.detected_posts:
             unique_title = f"{post_title} (ID: {post_id})"
             post_url_map[unique_title] = (post_id, thumbnail_url)
-            self.log.emit(
-                translate(
-                    "log_debug",
-                    translate(
-                        "mapped_title_to_id_and_thumbnail",
-                        unique_title,
-                        post_id,
-                        thumbnail_url,
-                    ),
-                ),
-                "INFO",
-            )
         self.log.emit(
             translate(
                 "log_debug",
@@ -890,7 +859,7 @@ class PostPopulationThread(QThread):
                     len(post_url_map),
                 ),
             ),
-            "INFO",
+            "DEBUG",
         )
         self.finished.emit(post_url_map, self.detected_posts)
 
@@ -917,12 +886,6 @@ class FilterThread(QThread):
             if not self.search_text or self.search_text in post_title.lower():
                 is_checked = self.checked_urls.get(post_id, False)
                 filtered_items.append((post_title, post_id, thumbnail_url, is_checked))
-                self.log.emit(
-                    translate(
-                        "log_debug", translate("filtered_post", post_title, post_id)
-                    ),
-                    "INFO",
-                )
         self.finished.emit(filtered_items)
 
 
@@ -955,9 +918,32 @@ class FilePreparationThread(QThread):
         self.max_concurrent = max_concurrent
         self.hash_db = hash_db  # Optional processed-post log (metadata dedup)
         self.is_running = True
+        # Read the type filters here, on the GUI thread, not from the workers.
+        self.allowed_extensions = checked_extensions(creator_ext_checks)
+        self._save_previews = getattr(settings, "save_preview_images", False) is True
+        # Files the site only has previews of; left out of the download and
+        # shown to the user when this thread finishes.
+        self.preview_only_files = []
+        self._preview_only_lock = threading.Lock()
 
     def stop(self):
         self.is_running = False
+
+    def _skip_preview_only(self, post, entry, preview_saved=False):
+        record = PreviewOnlyFile(
+            str(post.get("id", "")),
+            post.get("title") or "",
+            entry.name,
+            entry.url,
+            preview_saved,
+        )
+        with self._preview_only_lock:
+            if all(r.url != entry.url for r in self.preview_only_files):
+                self.preview_only_files.append(record)
+        self.log.emit(
+            translate("log_debug", translate("preview_only_file_skipped", entry.name)),
+            "DEBUG",
+        )
 
     def detect_files(self, post, allowed_extensions, domain_config):
         files_to_download = []
@@ -965,182 +951,52 @@ class FilePreparationThread(QThread):
             translate(
                 "log_debug", translate("detecting_files_for_post", allowed_extensions)
             ),
-            "INFO",
+            "DEBUG",
         )
 
-        def get_effective_extension(file_path, file_name):
-            name_ext = os.path.splitext(file_name)[1].lower()
-            path_ext = os.path.splitext(file_path)[1].lower()
-            return name_ext if name_ext else path_ext
-
-        # Pawchive marks posts whose files are still being imported; say so once
-        # instead of letting the user wonder why every file failed.
-        if pawchive_files.is_pending_post(post):
+        labels = {
+            "main": ("checking_main_file", "added_main_file"),
+            "attachment": ("checking_attachment", "added_attachment"),
+            "content": ("checking_content_image", "added_content_image"),
+        }
+        for entry in iter_post_file_entries(
+            post,
+            domain_config,
+            main=self.creator_main_check,
+            attachments=self.creator_attachments_check,
+            content=self.creator_content_check,
+        ):
+            kind, name, url, ext = entry[:4]
+            checking_key, added_key = labels[kind]
             self.log.emit(
-                translate(
-                    "log_info",
-                    translate("pawchive_pending_post", str(post.get("id") or "")),
-                ),
-                "INFO",
+                translate("log_debug", translate(checking_key, name, ext)), "DEBUG"
             )
-
-        def emit_log(message):
-            self.log.emit(message, "INFO")
-
-        def resolve_candidate(file_obj, label):
-            """Resolve one API file object to a URL, or None when unavailable.
-
-            Handles the whole Kemono-family file model (classic, signed
-            ``temp_url``, ``preview_only``, ``deferred``, post-level
-            ``has_full: false``) through ``pawchive_files.resolve_file``.
-            """
-            source = pawchive_files.resolve_file(file_obj, domain_config, post)
-            if not source.available:
-                if source.reason == pawchive_files.REASON_DEFERRED:
-                    emit_log(
-                        translate(
-                            "log_debug", translate("pawchive_deferred_file", label)
-                        )
+            if extension_allowed(ext, allowed_extensions):
+                if entry.preview_only:
+                    preview_url = (
+                        preview_image_url(entry, domain_config)
+                        if self._save_previews
+                        else None
                     )
-                else:
-                    emit_log(
-                        translate(
-                            "log_debug", translate("pawchive_not_imported_file", label)
+                    self._skip_preview_only(post, entry, preview_url is not None)
+                    if preview_url:
+                        files_to_download.append(
+                            (filename_from_url(preview_url), preview_url)
                         )
-                    )
-                return None
-
-            # Pawchive file names are the content SHA-256: if that exact file was
-            # downloaded before, skip it without touching the network.
-            digest = pawchive_files.sha256_from_path(
-                file_obj.get("path") if isinstance(file_obj, dict) else None
-            )
-            if digest and getattr(self, "hash_db", None) is not None:
-                try:
-                    if self.hash_db.has_content_hash(digest):
-                        emit_log(
-                            translate(
-                                "log_debug",
-                                translate("already_downloaded_content_hash", label),
-                            )
-                        )
-                        return None
-                except Exception:
-                    pass
-
-            url = source.url
-            if source.append_filename and isinstance(file_obj, dict):
-                name = str(file_obj.get("name") or "")
-                if name and "f=" not in url:
-                    url += f"?f={name}"
-
-            if source.kind == pawchive_files.THUMBNAIL:
-                key = (
-                    "preview_only_thumbnail"
-                    if source.reason == pawchive_files.REASON_PREVIEW_ONLY
-                    else "has_full_false_thumbnail"
-                )
-                emit_log(translate("log_debug", translate(key, label)))
-            elif source.kind == pawchive_files.TEMP:
-                emit_log(
-                    translate("log_debug", translate("pawchive_signed_url", label))
-                )
-            return url
-
-        # Main file detection
-        if self.creator_main_check and post.get("file"):
-            file_obj = post["file"] if isinstance(post["file"], dict) else {}
-            file_path = str(file_obj.get("path") or "")
-            file_name = str(file_obj.get("name") or "")
-            file_ext = get_effective_extension(file_path, file_name)
-            emit_log(
-                translate(
-                    "log_debug", translate("checking_main_file", file_name, file_ext)
-                )
-            )
-            file_url = resolve_candidate(file_obj, file_name)
-            if file_url and (
-                file_ext in allowed_extensions
-                or (".jpg" in allowed_extensions and file_ext in [".jpg", ".jpeg"])
-            ):
-                emit_log(
-                    translate("log_debug", translate("added_main_file", file_name))
-                )
-                files_to_download.append((file_name, file_url))
-
-        # Attachments detection
-        if self.creator_attachments_check and "attachments" in post:
-            for attachment in post.get("attachments") or []:
-                if not isinstance(attachment, dict):
                     continue
-                attachment_path = str(attachment.get("path") or "")
-                attachment_name = str(attachment.get("name") or "")
-                if not attachment_path and not attachment.get("temp_url"):
-                    # Not imported yet (``deferred``) — report once, skip quietly.
-                    resolve_candidate(attachment, attachment_name)
-                    continue
-                attachment_ext = get_effective_extension(
-                    attachment_path, attachment_name
-                )
-                emit_log(
-                    translate(
-                        "log_debug",
-                        translate(
-                            "checking_attachment", attachment_name, attachment_ext
-                        ),
-                    )
-                )
-                attachment_url = resolve_candidate(attachment, attachment_name)
-                if attachment_url and (
-                    attachment_ext in allowed_extensions
-                    or (
-                        ".jpg" in allowed_extensions
-                        and attachment_ext in [".jpg", ".jpeg"]
-                    )
-                ):
-                    emit_log(
-                        translate(
-                            "log_debug", translate("added_attachment", attachment_name)
-                        )
-                    )
-                    files_to_download.append((attachment_name, attachment_url))
-
-        # Content images detection
-        if self.creator_content_check and "content" in post and post["content"]:
-            soup = BeautifulSoup(post["content"], "html.parser")
-            for img in soup.select("img[src]"):
-                img_url = clean_file_url(str(img.get("src")), domain_config)
-                img_ext = os.path.splitext(img_url)[1].lower()
-                img_name = os.path.basename(img_url)
+                direct_url = direct_download_url(entry, domain_config)
+                if direct_url:
+                    remember_direct_url(url, direct_url)
                 self.log.emit(
-                    translate(
-                        "log_debug",
-                        translate("checking_content_image", img_name, img_ext),
-                    ),
-                    "INFO",
+                    translate("log_debug", translate(added_key, name)), "DEBUG"
                 )
-                if ".jpg" in allowed_extensions and img_ext in [".jpg", ".jpeg"]:
-                    self.log.emit(
-                        translate(
-                            "log_debug", translate("added_content_image", img_name)
-                        ),
-                        "INFO",
-                    )
-                    files_to_download.append((img_name, img_url))
-                elif img_ext in allowed_extensions:
-                    self.log.emit(
-                        translate(
-                            "log_debug", translate("added_content_image", img_name)
-                        ),
-                        "INFO",
-                    )
-                    files_to_download.append((img_name, img_url))
+                files_to_download.append((name, url))
 
         self.log.emit(
             translate(
                 "log_debug", translate("total_files_detected", len(files_to_download))
             ),
-            "INFO",
+            "DEBUG",
         )
         return list(dict.fromkeys(files_to_download))
 
@@ -1185,27 +1041,29 @@ class FilePreparationThread(QThread):
             try:
                 headers = get_headers().copy()
                 headers["Referer"] = domain_config["referer"]
-                response = get_session(self.settings.settings_tab).get(
-                    api_url, headers=headers
+                # Waits out the site's rate limit, shared with every other
+                # worker, instead of each worker retrying on its own timer.
+                response = polite_get(
+                    get_session(self.settings.settings_tab),
+                    api_url,
+                    is_running=lambda: self.is_running,
+                    on_rate_limited=rate_limit_reporter(self.log.emit),
+                    headers=headers,
+                    timeout=30,
                 )
                 if response.status_code != 200:
-                    if response.status_code == 429 and attempt < max_retries:
+                    if is_rate_limited(response):
+                        # Still limited after polite_get's own retries.
                         self.log.emit(
                             translate(
-                                "log_warning",
-                                translate(
-                                    "rate_limit_hit", api_url, attempt, max_retries
+                                "log_error",
+                                rate_limit_gave_up(
+                                    api_url, translate("rate_limit_post", post_id)
                                 ),
                             ),
-                            "WARNING",
+                            "ERROR",
                         )
-                        for i in range(retry_delay_seconds, 0, -1):
-                            self.log.emit(
-                                translate("log_info", translate("trying_again_in", i)),
-                                "INFO",
-                            )
-                            time.sleep(1)
-                        continue
+                        return None
                     self.log.emit(
                         translate(
                             "log_error",
@@ -1222,28 +1080,16 @@ class FilePreparationThread(QThread):
                     if isinstance(post_data, dict) and "post" not in post_data
                     else post_data.get("post", {})
                 )
-                self.log.emit(
-                    translate(
-                        "log_debug",
-                        translate(
-                            "post_data_for_id", post_id, json.dumps(post, indent=2)
-                        ),
-                    ),
-                    "INFO",
-                )
-                allowed_extensions = [
-                    ext.lower()
-                    for ext, checkbox in self.creator_ext_checks.items()
-                    if checkbox.isChecked()
-                ]
                 detected_files = self.detect_files(
-                    post, allowed_extensions, domain_config
+                    post, self.allowed_extensions, domain_config
                 )
                 files_to_download = [
                     (file_name, file_url) for file_name, file_url in detected_files
                 ]
                 return (post_id, files_to_download)
             except Exception as e:
+                if isinstance(e, RequestCancelled) or not self.is_running:
+                    return None  # cancelled: stop retrying
                 if attempt == max_retries:
                     self.log.emit(
                         translate(
@@ -1268,6 +1114,8 @@ class FilePreparationThread(QThread):
                     "WARNING",
                 )
                 for i in range(retry_delay_seconds, 0, -1):
+                    if not self.is_running:
+                        return None
                     self.log.emit(
                         translate("log_info", translate("trying_again_in", i)), "INFO"
                     )
@@ -1278,27 +1126,24 @@ class FilePreparationThread(QThread):
             return
         files_to_download = []
         files_to_posts_map = {}
-        allowed_extensions = [
-            ext.lower()
-            for ext, checkbox in self.creator_ext_checks.items()
-            if checkbox.isChecked()
-        ]
+        allowed_extensions = self.allowed_extensions
         self.log.emit(
             translate(
                 "log_debug",
                 translate("allowed_extensions_for_download", allowed_extensions),
             ),
-            "INFO",
+            "DEBUG",
         )
 
         total_posts = len(self.post_ids)
         completed_posts = 0
 
         # Find the creator URL(s) associated with these post_ids
+        wanted_post_ids = set(self.post_ids)
         creator_urls = set()
         for creator_url, posts in self.all_files_map.items():
             for _, (post_id, _) in posts:
-                if post_id in self.post_ids:
+                if post_id in wanted_post_ids:
                     creator_urls.add(creator_url)
                     break
 
@@ -1312,10 +1157,11 @@ class FilePreparationThread(QThread):
         # Build work list: (post_id, creator_url) pairs
         work_items = []
         for creator_url in creator_urls:
+            creator_post_ids = {
+                p[1][0] for p in self.all_files_map.get(creator_url, [])
+            }
             for post_id in self.post_ids:
-                if any(
-                    p[1][0] == post_id for p in self.all_files_map.get(creator_url, [])
-                ):
+                if post_id in creator_post_ids:
                     work_items.append((post_id, creator_url))
 
         # Use pure Lock + polling instead of Semaphore/Event to avoid
@@ -1341,7 +1187,7 @@ class FilePreparationThread(QThread):
                                         "log_debug",
                                         translate("detected_file", file_name, file_url),
                                     ),
-                                    "INFO",
+                                    "DEBUG",
                                 )
                             except RuntimeError:
                                 pass
@@ -1378,14 +1224,7 @@ class FilePreparationThread(QThread):
             t.start()
             workers.append(t)
 
-        # Wait for all workers so none outlive the QThread C++ object.
-        # Thread.join() internally uses Event.wait() which triggers
-        # Condition.notify() access violations on Python 3.14 + Windows,
-        # so poll is_alive() instead.
-        _deadline = time.monotonic() + WORKER_JOIN_TIMEOUT_SECONDS
-        for w in workers:
-            while w.is_alive() and time.monotonic() < _deadline:
-                time.sleep(0.05)
+        wait_for_workers(workers, lambda: self.is_running)
 
         if self.is_running:
             files_to_download = list(dict.fromkeys(files_to_download))
@@ -1394,32 +1233,9 @@ class FilePreparationThread(QThread):
                     "log_debug",
                     translate("total_files_to_download", len(files_to_download)),
                 ),
-                "INFO",
+                "DEBUG",
             )
             self.finished.emit(files_to_download, files_to_posts_map)
-
-
-def sanitize_filename(name, max_length=100):
-    """Sanitize a filename by removing invalid characters, trailing dots, and limiting length."""
-    if not name:
-        return "unnamed"
-    # Remove invalid characters
-    sanitized = re.sub(r'[<>:"/\\|?*]', "_", name)
-    # Replace spaces with underscores
-    sanitized = sanitized.replace(" ", "_")
-    # Remove multiple consecutive underscores
-    sanitized = re.sub(r"_+", "_", sanitized)
-    # Remove trailing dots (Windows compatibility)
-    sanitized = sanitized.rstrip(".")
-    # Remove leading dots to avoid hidden/unsafe filenames
-    sanitized = sanitized.lstrip(".")
-    # Trim leading/trailing underscores
-    sanitized = sanitized.strip("_")
-    # Limit length
-    if len(sanitized) > max_length:
-        sanitized = sanitized[:max_length].rstrip(".").strip("_")
-    # Ensure non-empty
-    return sanitized if sanitized else "unnamed"
 
 
 class CreatorDownloadThread(QThread):
@@ -1462,6 +1278,8 @@ class CreatorDownloadThread(QThread):
         self.post_files_map = self.build_post_files_map()
         self.completed_files = set()
         self.failed_files = {}  # Map file_url to error message
+        # Failed files the media server doesn't have (HTTP 404/410).
+        self.unavailable_files = set()
         self.post_titles_map = post_titles_map
         self.creator_name = None
         self.auto_rename_enabled = auto_rename_enabled
@@ -1474,18 +1292,7 @@ class CreatorDownloadThread(QThread):
         self.completed_files_lock = threading.Lock()
         self.fetched_texts_lock = threading.Lock()
         self.fetched_texts = set()
-        # Lock to serialize SSL connection establishment across workers.
-        # On Windows + Python 3.14, concurrent SSL handshakes / reads in
-        # OpenSSL trigger native access-violation crashes.  Serialising
-        # only the session.get() call (which does SSL + redirects) while
-        # allowing concurrent body streaming avoids the problem.
-        self._ssl_lock = threading.Lock()
-        # Full-res retry state: files that fail with 404/network errors are
-        # pushed to the back of the download queue and retried once; if they
-        # fail again they fall back to the thumbnail.
-        self._queue = None  # asyncio.Queue, set in run()
-        self._retry_lock = threading.Lock()
-        self._requeued_files = set()
+        self._ssl_lock = create_connection_guard()
         # Defence flag: set in stop() *before* any cleanup.  Workers
         # check this before emitting signals so they never touch the
         # C++ object after it has been scheduled for deletion.
@@ -1513,8 +1320,13 @@ class CreatorDownloadThread(QThread):
         try:
             headers = get_headers().copy()
             headers["Referer"] = self.domain_config["referer"]
-            profile_response = get_session(self.settings.settings_tab).get(
-                profile_url, headers=headers, timeout=10
+            profile_response = polite_get(
+                get_session(self.settings.settings_tab),
+                profile_url,
+                is_running=lambda: self.is_running,
+                on_rate_limited=rate_limit_reporter(_thread_log(self)),
+                headers=headers,
+                timeout=10,
             )
             if profile_response.status_code == 200:
                 profile_data = profile_response.json()
@@ -1532,6 +1344,9 @@ class CreatorDownloadThread(QThread):
                     "WARNING",
                 )
         except requests.RequestException as e:
+            self.creator_name = "Unknown_Creator"
+            if isinstance(e, RequestCancelled):
+                return  # cancelled while waiting out a rate limit
             self._safe_emit(
                 self.log,
                 translate(
@@ -1539,17 +1354,23 @@ class CreatorDownloadThread(QThread):
                 ),
                 "ERROR",
             )
-            self.creator_name = "Unknown_Creator"
 
         for post_id in self.selected_posts:
+            if not self.is_running:
+                return
             key = (self.service, self.creator_id, post_id)
             if key not in self.post_titles_map:
                 post_url = f"{self.domain_config['api_base']}/{self.service}/user/{self.creator_id}/post/{post_id}"
                 try:
                     headers = get_headers().copy()
                     headers["Referer"] = self.domain_config["referer"]
-                    response = get_session(self.settings.settings_tab).get(
-                        post_url, headers=headers, timeout=10
+                    response = polite_get(
+                        get_session(self.settings.settings_tab),
+                        post_url,
+                        is_running=lambda: self.is_running,
+                        on_rate_limited=rate_limit_reporter(_thread_log(self)),
+                        headers=headers,
+                        timeout=10,
                     )
                     if response.status_code == 200:
                         post_data = response.json()
@@ -1607,11 +1428,7 @@ class CreatorDownloadThread(QThread):
         Returns (target_folder, filename)
         """
         # Determine raw filename from URL
-        raw_filename = (
-            file_url.split("f=")[-1]
-            if "f=" in file_url
-            else file_url.split("/")[-1].split("?")[0]
-        )
+        raw_filename = filename_from_url(file_url)
         file_ext = os.path.splitext(raw_filename)[1]
         original_name = os.path.splitext(raw_filename)[0]
 
@@ -1744,8 +1561,13 @@ class CreatorDownloadThread(QThread):
             api_url = f"{self.domain_config['api_base']}/{self.service}/user/{self.creator_id}/post/{post_id}"
             headers = get_headers().copy()
             headers["Referer"] = self.domain_config["referer"]
-            response = get_session(self.settings.settings_tab).get(
-                api_url, headers=headers, timeout=10
+            response = polite_get(
+                get_session(self.settings.settings_tab),
+                api_url,
+                is_running=lambda: self.is_running,
+                on_rate_limited=rate_limit_reporter(_thread_log(self)),
+                headers=headers,
+                timeout=10,
             )
             if response.status_code == 200:
                 post_data = response.json()
@@ -1767,6 +1589,19 @@ class CreatorDownloadThread(QThread):
                         ),
                         "INFO",
                     )
+            elif is_rate_limited(response):
+                self._safe_emit(
+                    self.log,
+                    translate(
+                        "log_warning",
+                        rate_limit_gave_up(
+                            api_url, translate("rate_limit_post", post_id)
+                        ),
+                    ),
+                    "WARNING",
+                )
+        except RequestCancelled:
+            return  # cancelled while waiting out a rate limit
         except Exception as e:
             self._safe_emit(
                 self.log,
@@ -1848,8 +1683,8 @@ class CreatorDownloadThread(QThread):
                         "INFO",
                     )
                 else:
-                    with open(existing_path, "rb") as f:
-                        file_hash = hashlib.md5(f.read()).hexdigest()
+                    # Off the event loop: it schedules every other download.
+                    file_hash = await asyncio.to_thread(md5_file, existing_path)
                     if file_hash == entry["file_hash"]:
                         self._safe_emit(
                             self.log,
@@ -1885,12 +1720,17 @@ class CreatorDownloadThread(QThread):
             "INFO",
         )
 
-        max_retries = self.settings.file_download_max_retries
-        for attempt in range(1, max_retries + 1):
+        max_retries = int(self.settings.file_download_max_retries)
+        attempt = 0
+        while attempt < max_retries:
+            attempt += 1
+            # The media server the API named, when known (saves a redirect);
+            # file_url stays the file's identity everywhere else.
+            request_url = direct_url_for(file_url) or file_url
             try:
                 headers = get_headers().copy()
                 headers["Referer"] = self.domain_config["referer"]
-                headers = get_request_headers(headers, file_url)
+                headers = get_request_headers(headers, request_url)
 
                 # Use requests instead of aiohttp for better proxy support
                 def download_with_requests():
@@ -1898,60 +1738,70 @@ class CreatorDownloadThread(QThread):
                     if not acquire_pawchive_download(file_url, lambda: self.is_running):
                         raise Exception("Download cancelled before rate-limit slot")
                     try:
-                        # Serialize SSL connection establishment to prevent
-                        # concurrent SSL access violations on Windows.
-                        with self._ssl_lock:
-                            if not self.is_running:
-                                raise Exception("Download cancelled before connection")
-                            response = session.get(
-                                file_url,
-                                headers=headers,
-                                stream=True,
-                                timeout=(30, 30),
-                            )
+                        # Waits out the site's rate limit first, without
+                        # holding the lock. The lock serializes only opening
+                        # the connection, to prevent concurrent SSL access
+                        # violations on Windows.
+                        response = polite_get(
+                            session,
+                            request_url,
+                            is_running=lambda: self.is_running,
+                            on_rate_limited=rate_limit_reporter(_thread_log(self)),
+                            guard=self._ssl_lock,
+                            headers=headers,
+                            stream=True,
+                            timeout=(30, 30),
+                        )
                         # After headers are received each thread has its own
                         # SSL connection and can stream data concurrently.
                         try:
                             response.raise_for_status()
-                            header = response.headers.get("content-length")
-                            try:
-                                file_size = int(header) if header is not None else 0
-                            except Exception:
-                                file_size = 0
+                            file_size = response_content_length(response)
+                            tracker = ProgressTracker(file_size)
+                            hasher = hashlib.md5()
+                            sha256_hasher = hashlib.sha256()
                             downloaded_size = 0
 
                             file_handle = open(full_path, "wb")
                             try:
-                                for chunk in response.iter_content(chunk_size=8192):
+                                for chunk in response.iter_content(
+                                    chunk_size=DOWNLOAD_CHUNK_SIZE
+                                ):
                                     if not self.is_running:
                                         raise Exception("Download interrupted by user")
                                     if chunk:
                                         file_handle.write(chunk)
+                                        hasher.update(chunk)
+                                        sha256_hasher.update(chunk)
                                         downloaded_size += len(chunk)
-                                        if file_size > 0:
-                                            progress = int(
-                                                (downloaded_size / file_size) * 100
+                                        progress = tracker.advance(len(chunk))
+                                        if progress is not None:
+                                            self._safe_emit(
+                                                self.file_progress,
+                                                file_index,
+                                                progress,
                                             )
-                                        else:
-                                            progress = 0
-                                        self._safe_emit(
-                                            self.file_progress,
-                                            file_index,
-                                            min(progress, 100),
-                                        )
                             finally:
                                 file_handle.close()
 
-                            return file_size, downloaded_size
+                            return (
+                                file_size,
+                                downloaded_size,
+                                hasher.hexdigest(),
+                                sha256_hasher.hexdigest(),
+                            )
                         finally:
                             response.close()
                     finally:
                         release_pawchive_download(file_url)
 
                 # Run the download in a thread to avoid blocking
-                file_size, downloaded_size = await asyncio.to_thread(
-                    download_with_requests
-                )
+                (
+                    file_size,
+                    downloaded_size,
+                    file_hash,
+                    content_sha256,
+                ) = await asyncio.to_thread(download_with_requests)
 
                 # Validate downloaded size matches content-length
                 if file_size > 0 and downloaded_size != file_size:
@@ -1986,12 +1836,11 @@ class CreatorDownloadThread(QThread):
                                 ),
                                 "ERROR",
                             )
-                    # Raise exception to trigger retry
-                    raise Exception(
+                    # Raise a network error so the download is retried.
+                    raise IncompleteDownloadError(
                         f"Size mismatch: downloaded {downloaded_size} bytes, expected {file_size} bytes"
                     )
 
-                file_hash, content_sha256 = pawchive_files.compute_digests(full_path)
                 actual_file_size = os.path.getsize(full_path)
                 # Pawchive paths encode the content SHA-256; keeping it allows
                 # cross-session "already downloaded" checks and integrity
@@ -2030,11 +1879,66 @@ class CreatorDownloadThread(QThread):
                 return
 
             except requests.RequestException as e:
-                # Full-res 404 / network errors get a single back-of-queue
-                # retry, then a thumbnail fallback (see below).
-                if await self._handle_full_res_failure(
-                    file_url, full_path, file_index, total_files, e
-                ):
+                if isinstance(e, RequestCancelled) or not self.is_running:
+                    # Cancelled while waiting out a rate limit: nothing was
+                    # written, and retrying would only repeat the cancel.
+                    _give_up_file(self, file_url, file_index, full_path, str(e))
+                    return
+                if is_rate_limit_error(e):
+                    # polite_get already waited and retried; the site still
+                    # refuses. More attempts would only prolong the limit.
+                    self._safe_emit(
+                        self.log,
+                        translate(
+                            "log_error",
+                            rate_limit_gave_up(
+                                request_url, filename_from_url(file_url)
+                            ),
+                        ),
+                        "ERROR",
+                    )
+                    _give_up_file(self, file_url, file_index, full_path, str(e))
+                    return
+                if request_url != file_url:
+                    # The direct server failed: use the usual URL from now on.
+                    # Not counted as an attempt, and not a reason to give up.
+                    forget_direct_url(file_url)
+                    self._safe_emit(
+                        self.log,
+                        translate(
+                            "log_debug",
+                            f"Direct server failed for {file_url} ({e}); "
+                            "using the main file server",
+                        ),
+                        "INFO",
+                    )
+                    attempt -= 1
+                    continue
+                if is_missing_file_error(e):
+                    # The media server doesn't have this file; retrying can't
+                    # help, and every retry is another request to the site.
+                    self._safe_emit(
+                        self.log,
+                        translate(
+                            "log_warning",
+                            translate(
+                                "file_not_on_server",
+                                getattr(
+                                    getattr(e, "response", None), "status_code", ""
+                                ),
+                                filename_from_url(file_url),
+                                file_url,
+                            ),
+                        ),
+                        "WARNING",
+                    )
+                    with self.failed_files_lock:
+                        # Still a failure, so completion counting is unchanged.
+                        self.failed_files[file_url] = str(e)
+                        self.unavailable_files.add(file_url)
+                    self._safe_emit(self.file_progress, file_index, 0)
+                    self._safe_emit(self.file_completed, file_index, file_url, False)
+                    self.check_post_completion(file_url)
                     return
                 if attempt == max_retries:
                     error_msg = translate(
@@ -2045,6 +1949,12 @@ class CreatorDownloadThread(QThread):
                     )
                     with self.failed_files_lock:
                         self.failed_files[file_url] = str(e)
+                    # A partial file looks like a finished one in the folder.
+                    try:
+                        if os.path.exists(full_path):
+                            os.remove(full_path)
+                    except OSError:
+                        pass
                     self._safe_emit(self.file_progress, file_index, 0)
                     self._safe_emit(self.file_completed, file_index, file_url, False)
                     self.check_post_completion(file_url)
@@ -2373,6 +2283,15 @@ class CreatorDownloadThread(QThread):
         if total_files > 0:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
+            # The default executor is capped by CPU count, which would silently
+            # lower the "simultaneous downloads" setting. Downloads block on the
+            # network, not the CPU, and text fetches and hash checks share the
+            # pool with them.
+            loop.set_default_executor(
+                concurrent.futures.ThreadPoolExecutor(
+                    max_workers=self.max_concurrent * 2
+                )
+            )
             try:
                 queue = asyncio.Queue()
                 self._queue = queue  # expose for full-res retry re-enqueueing
@@ -2423,19 +2342,34 @@ class CreatorDownloadThread(QThread):
                 "WARNING",
             )
 
-        # Log summary of failed files
-        if self.failed_files:
+        # Log summary of failed files (files missing on the server were
+        # already reported as such)
+        real_failures = {
+            url: error
+            for url, error in self.failed_files.items()
+            if url not in self.unavailable_files
+        }
+        if self.unavailable_files:
+            self._safe_emit(
+                self.log,
+                translate(
+                    "log_warning",
+                    translate("files_not_on_server_count", len(self.unavailable_files)),
+                ),
+                "WARNING",
+            )
+        if real_failures:
             self._safe_emit(
                 self.log,
                 translate(
                     "log_warning",
                     translate(
-                        "download_completed_with_failed_files", len(self.failed_files)
+                        "download_completed_with_failed_files", len(real_failures)
                     ),
                 ),
                 "WARNING",
             )
-            for file_url, error in self.failed_files.items():
+            for file_url, error in real_failures.items():
                 self._safe_emit(
                     self.log,
                     translate(
@@ -2493,6 +2427,8 @@ class ValidationThread(QThread):
         retry_delay = 2
 
         for attempt in range(1, max_retries + 1):
+            if not self.is_running:
+                return  # cancelled: no verdict to report
             try:
                 # Use fallback validation with robust headers
                 fallback_headers = {
@@ -2505,8 +2441,13 @@ class ValidationThread(QThread):
                     "Referer": self.domain_config["referer"],
                 }
 
-                direct_response = get_session(self.settings.settings_tab).get(
-                    self.url, headers=fallback_headers, timeout=10
+                direct_response = polite_get(
+                    get_session(self.settings.settings_tab),
+                    self.url,
+                    is_running=lambda: self.is_running,
+                    on_rate_limited=rate_limit_reporter(self.log.emit),
+                    headers=fallback_headers,
+                    timeout=10,
                 )
                 # HTTP 200 is enough. Do not require the domain stem ("kemono",
                 # "coomer", "pawchive") in HTML — that gate rejected Pawchive
@@ -2522,6 +2463,15 @@ class ValidationThread(QThread):
                     self.result.emit(True)
                     return
 
+                if is_rate_limited(direct_response):
+                    # polite_get already waited and retried; more attempts
+                    # would only prolong the limit.
+                    self.log.emit(
+                        translate("log_error", rate_limit_gave_up(self.url, self.url)),
+                        "ERROR",
+                    )
+                    break
+
                 if attempt < max_retries:
                     self.log.emit(
                         translate(
@@ -2536,6 +2486,8 @@ class ValidationThread(QThread):
                     retry_delay *= 2  # Exponential backoff
 
             except requests.RequestException as e:
+                if isinstance(e, RequestCancelled):
+                    return  # cancelled: no verdict to report
                 if attempt < max_retries:
 
                     self.log.emit(
@@ -2603,89 +2555,26 @@ class CheckboxToggleThread(QThread):
                     len(posts_to_download),
                 ),
             ),
-            "INFO",
+            "DEBUG",
         )
         self.finished.emit(self.checked_urls, posts_to_download)
 
 
-class LogsWindow(QDialog):
+class LogsWindow(LogsWindowBase):
+    """Full logs window for the Creator tab; mirrors ``creator_console``."""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._parent = parent
-        self.setWindowTitle(translate("full_logs"))
-        self.setModal(False)
-        self.resize(800, 600)
-        self.setStyleSheet("background: #1A2B4A; color: white;")
+        self.refresh_now()
 
-        layout = QVBoxLayout(self)
+    def _console(self):
+        return getattr(self._parent, "creator_console", None)
 
-        # Logs display
-        self.logs_display = QTextEdit()
-        self.logs_display.setReadOnly(True)
-        self.logs_display.setStyleSheet(
-            "background: #2A3B5A; border-radius: 5px; padding: 5px;"
-        )
-        layout.addWidget(self.logs_display)
-
-        # Buttons layout
-        buttons_layout = QHBoxLayout()
-
-        self.clear_logs_btn = QPushButton(translate("clear_logs"))
-        self.clear_logs_btn.clicked.connect(self.clear_logs)
-        self.clear_logs_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 8px; border-radius: 5px;"
-        )
-        buttons_layout.addWidget(self.clear_logs_btn)
-
-        self.download_logs_btn = QPushButton(translate("download_logs"))
-        self.download_logs_btn.clicked.connect(self.download_logs)
-        self.download_logs_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 8px; border-radius: 5px;"
-        )
-        buttons_layout.addWidget(self.download_logs_btn)
-
-        buttons_layout.addStretch()
-        layout.addLayout(buttons_layout)
-
-        # Batch update with timer to reduce UI updates
-        from PyQt6.QtCore import QTimer
-
-        self.update_timer = QTimer()
-        self.update_timer.timeout.connect(self._do_update)
-        self.update_timer.setInterval(500)  # Update every 500ms instead of every log
-        self.needs_update = False
-
-        # Update logs content
-        self.update_logs_content()
-
+    # The Creator tab's name for update_logs.
     def update_logs_content(self):
         """Schedule a batched update instead of updating immediately"""
-        self.needs_update = True
-        if not self.update_timer.isActive():
-            self.update_timer.start()
-
-    def _do_update(self):
-        """Actually perform the update (called by timer)"""
-        if (
-            self.needs_update
-            and self._parent
-            and hasattr(self._parent, "creator_console")
-        ):
-            self.logs_display.setHtml(self._parent.creator_console.toHtml())
-            self.needs_update = False
-
-    def closeEvent(self, a0):
-        """Stop timer when window closes"""
-        if hasattr(self, "update_timer"):
-            self.update_timer.stop()
-        if a0 is not None:
-            a0.accept()
-
-    def clear_logs(self):
-        """Clear both the logs window and parent console"""
-        self.logs_display.clear()
-        if self._parent and hasattr(self._parent, "creator_console"):
-            self._parent.creator_console.clear()
+        self.update_logs()
 
     def download_logs(self):
         """Download logs as a txt file"""
@@ -2717,12 +2606,12 @@ class LogsWindow(QDialog):
                     f.write(logs_content)
                 if self._parent and hasattr(self._parent, "append_log_to_console"):
                     self._parent.append_log_to_console(
-                        f"Logs saved to: {file_path}", "INFO"
+                        translate("logs_saved_to", file_path), "INFO"
                     )
             except Exception as e:
                 if self._parent and hasattr(self._parent, "append_log_to_console"):
                     self._parent.append_log_to_console(
-                        f"Failed to save logs: {str(e)}", "ERROR"
+                        translate("failed_to_save_logs", str(e)), "ERROR"
                     )
 
 
@@ -2750,6 +2639,12 @@ class CreatorDownloaderTab(QWidget):
         self.completed_files = set()
         self.completed_file_paths = set()
         self.failed_files = {}  # Map file_url to error message
+        # Failed files the media server doesn't have, across the run.
+        self.unavailable_files = set()
+        # Files downloaded across the run (completed_files is per creator).
+        self._run_downloaded = 0
+        self.preview_only_notice = PreviewOnlyNotice(self)
+        self.missing_files_notice = MissingFilesNotice(self)
         # Locks for thread-safe access to shared data structures
         self.completed_files_lock = threading.Lock()
         self.failed_files_lock = threading.Lock()
@@ -2804,6 +2699,7 @@ class CreatorDownloaderTab(QWidget):
             api_request_max_retries=self._parent.settings_tab.get_api_request_max_retries(),
             simultaneous_downloads=self._parent.settings_tab.get_simultaneous_downloads(),
             settings_tab=self._parent.settings_tab,
+            save_preview_images=save_preview_images_enabled(self._parent.settings_tab),
         )
 
     def setup_ui(self):
@@ -2816,36 +2712,32 @@ class CreatorDownloaderTab(QWidget):
         # Creator URL input layout
         creator_url_layout = QHBoxLayout()
         self.creator_url_input = QLineEdit()
-        self.creator_url_input.setStyleSheet("padding: 5px; border-radius: 5px;")
         creator_url_layout.addWidget(self.creator_url_input)
 
         self.creator_add_to_queue_btn = QPushButton(
             qta.icon("fa5s.plus", color="white"), ""
         )
         self.creator_add_to_queue_btn.clicked.connect(self.add_creator_to_queue)
-        self.creator_add_to_queue_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 5px; border-radius: 5px;"
-        )
         creator_url_layout.addWidget(self.creator_add_to_queue_btn)
 
         self.creator_add_from_file_btn = QPushButton(
             qta.icon("fa5s.file-import", color="white"), ""
         )
         self.creator_add_from_file_btn.clicked.connect(self.add_creators_from_file)
-        self.creator_add_from_file_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 5px; border-radius: 5px;"
+        self.creator_bookmark_btn = QPushButton(
+            qta.icon("fa5s.star", color="white"), ""
         )
+        self.creator_bookmark_btn.clicked.connect(self.bookmark_current_link)
+        self.creator_bookmark_btn.setToolTip(translate("bookmark_button_tooltip"))
         self.creator_add_from_file_btn.setToolTip(translate("add_links_from_file"))
         creator_url_layout.addWidget(self.creator_add_from_file_btn)
+        creator_url_layout.addWidget(self.creator_bookmark_btn)
         left_layout.addLayout(creator_url_layout)
 
         # Multi-URL input area
         self.creator_multi_url_input = QTextEdit()
         self.creator_multi_url_input.setPlaceholderText(
             translate("multi_url_placeholder_creator")
-        )
-        self.creator_multi_url_input.setStyleSheet(
-            "background: #2A3B5A; border-radius: 5px; padding: 5px; color: white;"
         )
         self.creator_multi_url_input.setFixedHeight(80)
         self.creator_multi_url_input.setVisible(False)
@@ -2857,25 +2749,18 @@ class CreatorDownloaderTab(QWidget):
         self.creator_multi_url_add_btn.clicked.connect(
             self.add_multiple_creators_to_queue
         )
-        self.creator_multi_url_add_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 5px; border-radius: 5px;"
-        )
         self.creator_multi_url_add_btn.setVisible(False)
         left_layout.addWidget(self.creator_multi_url_add_btn)
 
         # Creator Queue Group
         self.creator_queue_group = QGroupBox()
-        self.creator_queue_group.setStyleSheet(
-            "QGroupBox { color: white; font-weight: bold; padding: 10px; }"
-        )
         creator_queue_layout = QVBoxLayout()
         self.creator_queue_list = QListWidget()
         self.creator_queue_list.setFixedHeight(100)
-        self.creator_queue_list.setStyleSheet(
-            "background: #2A3B5A; border-radius: 5px;"
-        )
         creator_queue_layout.addWidget(self.creator_queue_list)
-        self.creator_queue_group.setLayout(creator_queue_layout)
+        self.creator_queue_group.setLayout(
+            with_note(creator_queue_layout, "note_creator_queue")
+        )
         left_layout.addWidget(self.creator_queue_group)
 
         # Pawchive Favorites & Import Group
@@ -3011,9 +2896,6 @@ class CreatorDownloaderTab(QWidget):
 
         # Download Options Group
         self.creator_options_group = QGroupBox()
-        self.creator_options_group.setStyleSheet(
-            "QGroupBox { color: white; font-weight: bold; padding: 10px; }"
-        )
         creator_options_layout = QVBoxLayout()
 
         creator_categories_layout = QHBoxLayout()
@@ -3035,7 +2917,7 @@ class CreatorDownloaderTab(QWidget):
         self.creator_fast_mode_check = QCheckBox()
         self.creator_fast_mode_check.setChecked(False)
         self.creator_fast_mode_check.setIcon(qta.icon("fa5s.bolt", color="#FFD700"))
-        self.creator_fast_mode_check.setStyleSheet("color: white; font-weight: bold;")
+        set_role(self.creator_fast_mode_check, "heading")
         self.creator_fast_mode_check.stateChanged.connect(self.toggle_fast_mode)
         creator_fast_mode_layout.addWidget(self.creator_fast_mode_check)
 
@@ -3043,9 +2925,7 @@ class CreatorDownloaderTab(QWidget):
             qta.icon("fa5s.info-circle", color="#A0C0FF"), ""
         )
         self.creator_fast_mode_info_btn.setFixedSize(26, 26)
-        self.creator_fast_mode_info_btn.setStyleSheet(
-            "background: #4A5B7A; border-radius: 5px;"
-        )
+        set_role(self.creator_fast_mode_info_btn, "icon")
         self.creator_fast_mode_info_btn.setToolTip(translate("fast_mode_info_title"))
         self.creator_fast_mode_info_btn.clicked.connect(self.show_fast_mode_info)
         creator_fast_mode_layout.addWidget(self.creator_fast_mode_info_btn)
@@ -3055,17 +2935,14 @@ class CreatorDownloaderTab(QWidget):
         # Auto rename checkbox
         self.creator_auto_rename_check = QCheckBox()
         self.creator_auto_rename_check.setChecked(True)  # Default to enabled
-        self.creator_auto_rename_check.setStyleSheet("color: white;")
         creator_options_layout.addWidget(self.creator_auto_rename_check)
 
         # Download text checkbox
         self.creator_download_text_check = QCheckBox(translate("download_text"))
         self.creator_download_text_check.setChecked(True)
-        self.creator_download_text_check.setStyleSheet("color: white;")
         creator_options_layout.addWidget(self.creator_download_text_check)
 
         self.creator_ext_group = QGroupBox()
-        self.creator_ext_group.setStyleSheet("QGroupBox { color: white; }")
         creator_ext_layout = QGridLayout()
         creator_ext_layout.setHorizontalSpacing(20)
         creator_ext_layout.setVerticalSpacing(10)
@@ -3095,25 +2972,21 @@ class CreatorDownloaderTab(QWidget):
             creator_ext_layout.addWidget(check, i // 5, i % 5)
         self.creator_ext_group.setLayout(creator_ext_layout)
         creator_options_layout.addWidget(self.creator_ext_group)
-        self.creator_options_group.setLayout(creator_options_layout)
+        self.creator_options_group.setLayout(
+            with_note(creator_options_layout, "note_creator_options")
+        )
         left_layout.addWidget(self.creator_options_group)
 
         # Progress layout
         creator_progress_layout = QVBoxLayout()
         self.creator_file_progress_label = QLabel()
         creator_progress_layout.addWidget(self.creator_file_progress_label)
-        self.creator_file_progress = QProgressBar()
-        self.creator_file_progress.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; } QProgressBar::chunk { background: #4A5B7A; }"
-        )
+        self.creator_file_progress = SmoothProgressBar()
         self.creator_file_progress.setRange(0, 100)
         creator_progress_layout.addWidget(self.creator_file_progress)
         self.creator_overall_progress_label = QLabel()
         creator_progress_layout.addWidget(self.creator_overall_progress_label)
-        self.creator_overall_progress = QProgressBar()
-        self.creator_overall_progress.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; } QProgressBar::chunk { background: #4A5B7A; }"
-        )
+        self.creator_overall_progress = SmoothProgressBar()
         self.creator_overall_progress.setRange(0, 100)
         creator_progress_layout.addWidget(self.creator_overall_progress)
         left_layout.addLayout(creator_progress_layout)
@@ -3121,9 +2994,7 @@ class CreatorDownloaderTab(QWidget):
         # Console
         self.creator_console = QTextEdit()
         self.creator_console.setReadOnly(True)
-        self.creator_console.setStyleSheet(
-            "background: #2A3B5A; border-radius: 5px; padding: 5px;"
-        )
+        set_role(self.creator_console, "console")
         left_layout.addWidget(self.creator_console)
 
         # Buttons layout
@@ -3132,15 +3003,11 @@ class CreatorDownloaderTab(QWidget):
             qta.icon("fa5s.download", color="white"), ""
         )
         self.creator_download_btn.clicked.connect(self.start_creator_download)
-        self.creator_download_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 8px; border-radius: 5px;"
-        )
+        set_role(self.creator_download_btn, "primary")
         creator_btn_layout.addWidget(self.creator_download_btn)
         self.creator_cancel_btn = QPushButton(qta.icon("fa5s.times", color="white"), "")
         self.creator_cancel_btn.clicked.connect(self.cancel_creator_download)
-        self.creator_cancel_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 8px; border-radius: 5px;"
-        )
+        set_role(self.creator_cancel_btn, "danger")
         self.creator_cancel_btn.setEnabled(False)
         creator_btn_layout.addWidget(self.creator_cancel_btn)
 
@@ -3148,10 +3015,7 @@ class CreatorDownloaderTab(QWidget):
             qta.icon("fa5s.expand", color="white"), ""
         )
         self.creator_expand_logs_btn.clicked.connect(self.expand_logs)
-        self.creator_expand_logs_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 8px; border-radius: 5px;"
-        )
-        self.creator_expand_logs_btn.setToolTip("Expand Logs")
+        self.creator_expand_logs_btn.setToolTip(translate("expand_logs"))
         creator_btn_layout.addWidget(self.creator_expand_logs_btn)
 
         left_layout.addLayout(creator_btn_layout)
@@ -3165,10 +3029,6 @@ class CreatorDownloaderTab(QWidget):
         left_scroll.setWidgetResizable(True)
         left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        left_scroll.setStyleSheet(
-            "QScrollArea { background: transparent; }"
-            "QScrollArea > QWidget > QWidget { background: transparent; }"
-        )
         layout.addWidget(left_scroll, stretch=2)
 
         # Right widget
@@ -3177,33 +3037,26 @@ class CreatorDownloaderTab(QWidget):
 
         # Posts to Download Group
         self.post_list_group = QGroupBox()
-        self.post_list_group.setStyleSheet(
-            "QGroupBox { color: white; font-weight: bold; padding: 10px; }"
-        )
         post_list_layout = QVBoxLayout()
 
         self.creator_search_input = QLineEdit()
-        self.creator_search_input.setStyleSheet("padding: 5px; border-radius: 5px;")
         self.creator_search_input.textChanged.connect(self.filter_items)
         post_list_layout.addWidget(self.creator_search_input)
 
         checkbox_layout = QHBoxLayout()
         self.creator_check_all = QCheckBox()
         self.creator_check_all.setChecked(False)
-        self.creator_check_all.setStyleSheet("color: white;")
         self.creator_check_all.stateChanged.connect(self.toggle_check_all)
         checkbox_layout.addWidget(self.creator_check_all)
 
         self.creator_check_all_all = QCheckBox()
         self.creator_check_all_all.setChecked(False)
-        self.creator_check_all_all.setStyleSheet("color: white;")
         self.creator_check_all_all.stateChanged.connect(self.toggle_check_all_all)
         checkbox_layout.addWidget(self.creator_check_all_all)
 
         post_list_layout.addLayout(checkbox_layout)
 
         self.creator_post_list = QListWidget()
-        self.creator_post_list.setStyleSheet("background: #2A3B5A; border-radius: 5px;")
         self.creator_post_list.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
@@ -3215,21 +3068,18 @@ class CreatorDownloaderTab(QWidget):
 
         bottom_layout = QHBoxLayout()
         self.creator_post_count_label = QLabel()
-        self.creator_post_count_label.setStyleSheet("color: white;")
         bottom_layout.addWidget(self.creator_post_count_label)
 
         # Pagination controls
         self.page_label = QLabel()
-        self.page_label.setStyleSheet("color: white;")
         bottom_layout.addStretch()
         bottom_layout.addWidget(self.page_label)
 
         self.prev_page_btn = QPushButton(
             qta.icon("fa5s.chevron-left", color="white"), ""
         )
-        self.prev_page_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 2px; border-radius: 5px; min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px;"
-        )
+        set_role(self.prev_page_btn, "icon")
+        self.prev_page_btn.setFixedSize(30, 30)
         self.prev_page_btn.clicked.connect(self.prev_page)
         self.prev_page_btn.setEnabled(False)
         bottom_layout.addWidget(self.prev_page_btn)
@@ -3237,35 +3087,31 @@ class CreatorDownloaderTab(QWidget):
         self.next_page_btn = QPushButton(
             qta.icon("fa5s.chevron-right", color="white"), ""
         )
-        self.next_page_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 2px; border-radius: 5px; min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px;"
-        )
+        set_role(self.next_page_btn, "icon")
+        self.next_page_btn.setFixedSize(30, 30)
         self.next_page_btn.clicked.connect(self.next_page)
         self.next_page_btn.setEnabled(False)
         bottom_layout.addWidget(self.next_page_btn)
 
         bottom_layout.addStretch()
         self.creator_view_button = QPushButton(qta.icon("fa5s.eye", color="white"), "")
-        self.creator_view_button.setStyleSheet(
-            "background: #4A5B7A; padding: 2px; border-radius: 5px; min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px;"
-        )
+        set_role(self.creator_view_button, "icon")
+        self.creator_view_button.setFixedSize(30, 30)
         self.creator_view_button.clicked.connect(self.view_current_item)
         self.creator_view_button.setEnabled(False)
         bottom_layout.addWidget(self.creator_view_button)
 
         post_list_layout.addLayout(bottom_layout)
-        self.post_list_group.setLayout(post_list_layout)
+        self.post_list_group.setLayout(
+            with_note(post_list_layout, "note_creator_posts")
+        )
         right_layout.addWidget(self.post_list_group)
 
         # Background task indicators
         self.background_task_label = QLabel()
-        self.background_task_label.setStyleSheet("color: white;")
         right_layout.addWidget(self.background_task_label)
 
         self.background_task_progress = QProgressBar()
-        self.background_task_progress.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; } QProgressBar::chunk { background: #4A5B7A; }"
-        )
         self.background_task_progress.setRange(0, 100)
         self.background_task_progress.setValue(0)
         right_layout.addWidget(self.background_task_progress)
@@ -3273,37 +3119,36 @@ class CreatorDownloaderTab(QWidget):
         right_layout.addStretch()
         layout.addWidget(right_widget, stretch=1)
 
-        # Button hover animations
-        if self._parent:
-            self.creator_download_btn.enterEvent = (
-                lambda *a, **k: self._parent.animate_button(
-                    self.creator_download_btn, True
-                )
-            )
-            self.creator_download_btn.leaveEvent = (
-                lambda *a, **k: self._parent.animate_button(
-                    self.creator_download_btn, False
-                )
-            )
-            self.creator_cancel_btn.enterEvent = (
-                lambda *a, **k: self._parent.animate_button(
-                    self.creator_cancel_btn, True
-                )
-            )
-            self.creator_cancel_btn.leaveEvent = (
-                lambda *a, **k: self._parent.animate_button(
-                    self.creator_cancel_btn, False
-                )
-            )
-
         # Initial text update
+        # Tooltips, for when a section's note isn't enough.
+        tip(self.creator_url_input, "tip_creator_url")
+        tip(self.creator_add_to_queue_btn, "tip_add_to_queue")
+        tip(self.creator_multi_url_input, "tip_multi_url")
+        tip(self.creator_multi_url_add_btn, "tip_add_all_to_queue")
+        tip(self.creator_main_check, "tip_main_file")
+        tip(self.creator_attachments_check, "tip_attachments")
+        tip(self.creator_content_check, "tip_content_images")
+        tip(self.creator_fast_mode_check, "tip_fast_mode")
+        tip(self.creator_auto_rename_check, "tip_auto_rename")
+        tip(self.creator_download_text_check, "tip_download_text")
+        tips(self.creator_ext_checks.values(), "tip_file_extension")
+        tip(self.creator_search_input, "tip_search_posts")
+        tip(self.creator_check_all, "tip_check_all_page")
+        tip(self.creator_check_all_all, "tip_check_all_all")
+        tip(self.prev_page_btn, "tip_prev_page")
+        tip(self.next_page_btn, "tip_next_page")
+        tip(self.creator_view_button, "tip_preview_post")
+        tip(self.creator_download_btn, "tip_download_start")
+        tip(self.creator_cancel_btn, "tip_cancel")
         self.update_ui_text()
 
     def update_ui_text(self):
+        retranslate_notes(self)
         self.creator_url_input.setPlaceholderText(translate("enter_creator_url"))
         self.creator_add_to_queue_btn.setText(translate("add_to_queue"))
         self.creator_add_from_file_btn.setToolTip(translate("add_links_from_file"))
         self.creator_add_from_file_btn.setText(translate("add_links_from_file_title"))
+        self.creator_bookmark_btn.setToolTip(translate("bookmark_button_tooltip"))
 
         self.creator_queue_group.setTitle(translate("creator_queue"))
         self.creator_options_group.setTitle(translate("download_options"))
@@ -3333,6 +3178,7 @@ class CreatorDownloaderTab(QWidget):
         self.creator_download_btn.setText(translate("download"))
         self.creator_cancel_btn.setText(translate("cancel"))
         self.creator_expand_logs_btn.setText(translate("expand_logs"))
+        self.creator_expand_logs_btn.setToolTip(translate("expand_logs"))
 
         self.creator_search_input.setPlaceholderText(translate("search_posts"))
 
@@ -3364,10 +3210,9 @@ class CreatorDownloaderTab(QWidget):
         self.update_creator_queue_list()
 
     def update_progress_bar_style(self):
-        separator_style = "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; } QProgressBar::chunk { background: #4A5B7A; }"
-        self.creator_file_progress.setStyleSheet(separator_style)
-        self.creator_overall_progress.setStyleSheet(separator_style)
-        self.background_task_progress.setStyleSheet(separator_style)
+        set_progress_state(self.creator_file_progress, None)
+        set_progress_state(self.creator_overall_progress, None)
+        set_progress_state(self.background_task_progress, None)
 
     def refresh_ui(self):
         self.update_progress_bar_style()
@@ -3477,6 +3322,105 @@ class CreatorDownloaderTab(QWidget):
             summary += f" ({invalid_count} invalid)"
         self.append_log_to_console(translate("log_info", summary), "INFO")
 
+    def _record_download(self, thread, cancelled=False):
+        """Add a finished or cancelled creator download to the History tab."""
+        store = getattr(self._parent, "history_store", None)
+        if not isinstance(store, HistoryStore) or getattr(
+            thread, "_history_recorded", False
+        ):
+            return
+        thread._history_recorded = True
+        total = len(thread.files_to_download)
+        done = sum(
+            1 for url in thread.files_to_download if url in thread.completed_files
+        )
+        posts_done = sum(
+            1
+            for files in thread.post_files_map.values()
+            if files and all(url in thread.completed_files for url in files)
+        )
+        url = getattr(thread, "source_url", "") or (
+            f"{thread.domain_config['base_url']}/{thread.service}"
+            f"/user/{thread.creator_id}"
+        )
+        name = thread.creator_name
+        store.record(
+            HistoryEntry(
+                kind=KIND_CREATOR,
+                url=url,
+                title=name or thread.creator_id,
+                service=thread.service,
+                creator=name or thread.creator_id,
+                # Same folder name CreatorDownloadThread.run creates; unknown
+                # when the run was cancelled before the profile was fetched.
+                folder=(
+                    os.path.join(thread.download_folder, f"{thread.creator_id}_{name}")
+                    if name
+                    else ""
+                ),
+                files_total=total,
+                files_done=done,
+                files_failed=len(thread.failed_files),
+                files_preview_only=len(
+                    getattr(thread, "preview_only_files", None) or ()
+                ),
+                files_missing=len(getattr(thread, "unavailable_files", None) or ()),
+                posts_total=len(thread.selected_posts),
+                posts_done=posts_done,
+                status=download_status(total, done, cancelled or not thread.is_running),
+                started_at=getattr(thread, "started_at", None),
+            )
+        )
+
+    def _is_fetching(self):
+        thread = getattr(self, "post_detection_thread", None)
+        return thread is not None and thread.isRunning()
+
+    def enqueue_from_library(self, url):
+        """Queue a creator link chosen in the History tab; returns a QUEUE_* code.
+
+        History and favorites links are already known to be well-formed, so
+        they skip the validation request the input box makes.
+        """
+        if self.downloading or self._is_fetching():
+            return QUEUE_BUSY
+        url = normalize_link(url)
+        if link_kind(url) != KIND_CREATOR:
+            return QUEUE_INVALID
+        if any(queued.rstrip("/") == url for queued, _ in self.creator_queue):
+            return QUEUE_DUPLICATE
+        self.creator_queue.append((url, False))
+        self.update_creator_queue_list()
+        self.append_log_to_console(
+            translate("log_info", translate("added_creator_url", url)), "INFO"
+        )
+        return QUEUE_ADDED
+
+    def bookmark_current_link(self):
+        """Save the link in the box, or the creator being viewed, to Favorites."""
+        url = self.creator_url_input.text().strip() or (self.current_creator_url or "")
+        store = getattr(self._parent, "history_store", None)
+        if not url:
+            self.append_log_to_console(
+                translate("log_warning", translate("bookmark_no_link")), "WARNING"
+            )
+            return
+        if not isinstance(store, HistoryStore):
+            return
+        if store.add_favorite(url):
+            self.append_log_to_console(
+                translate("log_info", translate("favorites_added", url)), "INFO"
+            )
+        elif store.is_favorite(url):
+            self.append_log_to_console(
+                translate("log_warning", translate("favorites_already", url)),
+                "WARNING",
+            )
+        else:
+            self.append_log_to_console(
+                translate("log_error", translate("library_invalid_link", url)), "ERROR"
+            )
+
     def add_creator_to_queue(self):
         url = self.creator_url_input.text().strip()
         if not url:
@@ -3515,6 +3459,7 @@ class CreatorDownloaderTab(QWidget):
         if self.validation_thread in self.active_threads:
             self.active_threads.remove(self.validation_thread)
         if self.validation_thread:
+            _wait_for_thread_exit(self.validation_thread)
             self.validation_thread.deleteLater()
             self.validation_thread = None
 
@@ -3590,24 +3535,23 @@ class CreatorDownloaderTab(QWidget):
             layout.setSpacing(5)
 
             view_button = QPushButton(qta.icon("fa5s.eye", color="white"), "")
-            view_button.setStyleSheet(
-                "background: #4A5B7A; padding: 2px; border-radius: 5px; min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px;"
-            )
+            set_role(view_button, "icon")
+            view_button.setFixedSize(30, 30)
             view_button.clicked.connect(self.create_view_handler(url, checked))
+            tip(view_button, "tip_queue_view")
             layout.addWidget(view_button)
 
             label = QLabel(url)
-            label.setStyleSheet("color: white;")
             label.setAlignment(
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             )
             layout.addWidget(label, stretch=1)
 
             remove_button = QPushButton(qta.icon("fa5s.times", color="white"), "")
-            remove_button.setStyleSheet(
-                "background: #4A5B7A; padding: 2px; border-radius: 5px; min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px;"
-            )
+            set_role(remove_button, "icon")
+            remove_button.setFixedSize(30, 30)
             remove_button.clicked.connect(self.create_remove_handler(url))
+            tip(remove_button, "tip_queue_remove")
             layout.addWidget(remove_button)
 
             widget.setLayout(layout)
@@ -3683,6 +3627,7 @@ class CreatorDownloaderTab(QWidget):
         """Clean up the post detection thread after it finishes."""
         if self.post_detection_thread in self.active_threads:
             self.active_threads.remove(self.post_detection_thread)
+        _wait_for_thread_exit(self.post_detection_thread)
         self.post_detection_thread = None
 
     def on_post_detection_finished(self, detected_posts):
@@ -3759,7 +3704,7 @@ class CreatorDownloaderTab(QWidget):
                 "log_debug",
                 translate("incremental_filtering_added_posts", len(filtered_batch)),
             ),
-            "INFO",
+            "DEBUG",
         )
 
     def set_fetching_ui_state(self, is_fetching):
@@ -3941,7 +3886,7 @@ class CreatorDownloaderTab(QWidget):
                     len(self.filtered_posts[start_idx:end_idx]),
                 ),
             ),
-            "INFO",
+            "DEBUG",
         )
 
     def update_pagination_controls(self):
@@ -3998,7 +3943,7 @@ class CreatorDownloaderTab(QWidget):
                     self.current_creator_url,
                 ),
             ),
-            "INFO",
+            "DEBUG",
         )
         self.background_task_progress.setRange(0, 100)
         self.background_task_progress.setValue(0)
@@ -4188,6 +4133,10 @@ class CreatorDownloaderTab(QWidget):
         self.completed_posts.clear()
         self.completed_files.clear()
         self.failed_files.clear()
+        self.unavailable_files.clear()
+        self._run_downloaded = 0
+        self.preview_only_notice.reset()
+        self.missing_files_notice.close()
         self.total_files_to_download = 0
         self.creator_overall_progress_label.setText(
             translate("overall_progress", 0, 0, 0, self.total_posts_to_download)
@@ -4285,20 +4234,44 @@ class CreatorDownloaderTab(QWidget):
             and self.file_preparation_thread in self.active_threads
         ):
             self.active_threads.remove(self.file_preparation_thread)
+            _wait_for_thread_exit(self.file_preparation_thread)
             self.file_preparation_thread.deleteLater()
         self.file_preparation_thread = None
 
     def update_background_progress(self, value):
         self.background_task_progress.setValue(value)
 
+    def _report_preview_only(self, skipped):
+        """Tell the user about files that were skipped as preview-only."""
+        skipped = [f for f in skipped if isinstance(f, PreviewOnlyFile)]
+        if not skipped:
+            return
+        self.append_log_to_console(
+            translate(
+                "log_warning", translate("preview_only_skipped_log", len(skipped))
+            ),
+            "WARNING",
+        )
+        self.preview_only_notice.add(skipped)
+
     def on_file_preparation_finished(self, urls, files_to_download, files_to_posts_map):
+        # Preview-only files were already left out of files_to_download.
+        skipped = list(
+            getattr(
+                getattr(self, "file_preparation_thread", None),
+                "preview_only_files",
+                None,
+            )
+            or []
+        )
+        self._report_preview_only(skipped)
         self.total_files_to_download = len(files_to_download)
         self.append_log_to_console(
             translate(
                 "log_debug",
                 translate("prepared_files_for_download", self.total_files_to_download),
             ),
-            "INFO",
+            "DEBUG",
         )
         self.background_task_progress.setRange(0, 100)
         self.background_task_progress.setValue(0)
@@ -4357,6 +4330,12 @@ class CreatorDownloaderTab(QWidget):
             settings.simultaneous_downloads,
             download_text=self.creator_download_text_check.isChecked(),
         )
+        thread.source_url = url
+        thread.started_at = time.time()
+        # For History: files of this creator the site only had previews of.
+        thread.preview_only_files = [
+            f for f in skipped if isinstance(f, PreviewOnlyFile)
+        ]
         thread.file_progress.connect(self.update_creator_file_progress)
         thread.file_completed.connect(self.update_file_completion)
         thread.post_completed.connect(self.update_post_completion)
@@ -4389,6 +4368,12 @@ class CreatorDownloaderTab(QWidget):
 
     def cleanup_thread(self, thread, remaining_urls):
         """Clean up a download thread and proceed to the next creator or finish."""
+        if isinstance(thread, CreatorDownloadThread):
+            self._record_download(thread)
+            self._run_downloaded += len(getattr(thread, "completed_files", None) or ())
+            self.unavailable_files.update(
+                getattr(thread, "unavailable_files", None) or ()
+            )
         # Transfer failed files from thread to tab if present (handle threads
         # that weren't tracked in active_threads as well)
         try:
@@ -4410,7 +4395,7 @@ class CreatorDownloaderTab(QWidget):
                                 thread.__class__.__name__,
                             ),
                         ),
-                        "INFO",
+                        "DEBUG",
                     )
                 except Exception:
                     pass
@@ -4422,7 +4407,7 @@ class CreatorDownloaderTab(QWidget):
                 translate(
                     "log_debug", translate("remove_thread", thread.__class__.__name__)
                 ),
-                "INFO",
+                "DEBUG",
             )
             # Transfer failed files from thread to tab if present
             try:
@@ -4445,7 +4430,7 @@ class CreatorDownloaderTab(QWidget):
                                     thread.__class__.__name__,
                                 ),
                             ),
-                            "INFO",
+                            "DEBUG",
                         )
                     except Exception:
                         # Ignore failures during transfer to avoid breaking cleanup
@@ -4471,7 +4456,7 @@ class CreatorDownloaderTab(QWidget):
         ):
             self.append_log_to_console(
                 translate("log_debug", translate("all_files_attempted_for_creator")),
-                "INFO",
+                "DEBUG",
             )
             # Clear any remaining active threads
             for t in self.active_threads[:]:
@@ -4506,7 +4491,7 @@ class CreatorDownloaderTab(QWidget):
                 self.creator_download_finished()
         elif not self.active_threads and not remaining_urls:
             self.append_log_to_console(
-                translate("log_debug", translate("no_more_active_threads")), "INFO"
+                translate("log_debug", translate("no_more_active_threads")), "DEBUG"
             )
             self.creator_download_finished()
         else:
@@ -4521,7 +4506,7 @@ class CreatorDownloaderTab(QWidget):
                         len(self.active_threads),
                     ),
                 ),
-                "INFO",
+                "DEBUG",
             )
 
         # Ensure failed files from the thread are preserved in the tab
@@ -4622,6 +4607,8 @@ class CreatorDownloaderTab(QWidget):
         threads_to_delete = self.active_threads[:]
         self.active_threads = []
         for thread in threads_to_delete:
+            if isinstance(thread, CreatorDownloadThread):
+                self._record_download(thread, cancelled=True)
             try:
                 # Ensure the thread has fully exited before scheduling deletion.
                 # Without this, deleteLater can destroy the QThread while the
@@ -4633,7 +4620,7 @@ class CreatorDownloaderTab(QWidget):
                         "log_debug",
                         translate("deleting_thread", thread.__class__.__name__),
                     ),
-                    "INFO",
+                    "DEBUG",
                 )
                 thread.deleteLater()
             except RuntimeError:
@@ -4651,12 +4638,8 @@ class CreatorDownloaderTab(QWidget):
             self._cancellation_thread.deleteLater()
             self._cancellation_thread = None
 
-        self.creator_file_progress.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; } QProgressBar::chunk { background: #D4A017; }"
-        )
-        self.creator_overall_progress.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; } QProgressBar::chunk { background: #D4A017; }"
-        )
+        set_progress_state(self.creator_file_progress, "paused")
+        set_progress_state(self.creator_overall_progress, "paused")
         self.creator_file_progress_label.setText(translate("downloads_terminated"))
         self.creator_overall_progress_label.setText(translate("downloads_terminated"))
         self.downloading = False
@@ -4666,6 +4649,7 @@ class CreatorDownloaderTab(QWidget):
         self.total_files_to_download = 0
         self.completed_files.clear()
         self.failed_files.clear()
+        self.unavailable_files.clear()
         self.completed_posts.clear()
         self.current_file_index = -1
         self.background_task_progress.setRange(0, 100)
@@ -4704,7 +4688,7 @@ class CreatorDownloaderTab(QWidget):
                                 self.total_files_to_download,
                             ),
                         ),
-                        "INFO",
+                        "DEBUG",
                     )
             else:
                 if file_url not in self.failed_files:
@@ -4722,7 +4706,7 @@ class CreatorDownloaderTab(QWidget):
                             "log_debug",
                             translate("file_failed", file_url, len(self.failed_files)),
                         ),
-                        "INFO",
+                        "DEBUG",
                     )
             self.update_overall_progress()
             if (
@@ -4731,7 +4715,7 @@ class CreatorDownloaderTab(QWidget):
                 >= self.total_files_to_download
             ):
                 self.append_log_to_console(
-                    translate("log_debug", translate("all_files_attempted")), "INFO"
+                    translate("log_debug", translate("all_files_attempted")), "DEBUG"
                 )
                 self.creator_download_finished()
         if self.current_file_index == file_index:
@@ -4756,7 +4740,7 @@ class CreatorDownloaderTab(QWidget):
                         percentage,
                     ),
                 ),
-                "INFO",
+                "DEBUG",
             )
 
             self.creator_overall_progress_label.setText(
@@ -4820,26 +4804,46 @@ class CreatorDownloaderTab(QWidget):
         ):
             self.append_log_to_console(
                 translate("log_debug", translate("all_posts_and_files_completed")),
-                "INFO",
+                "DEBUG",
             )
             # self.creator_download_finished()
+
+    def _log_download_summary(self):
+        """One line saying what happened to every file of the run."""
+        unavailable = self.unavailable_files & set(self.failed_files)
+        counts = (
+            self._run_downloaded,
+            self.preview_only_notice.count,
+            len(unavailable),
+            len(set(self.failed_files) - unavailable),
+        )
+        if any(counts):
+            self.append_log_to_console(
+                translate("log_info", translate("download_summary", *counts)), "INFO"
+            )
 
     def creator_download_finished(self):
         """Reset UI state after download completes or is cancelled."""
         self.downloading = False
 
-        # Log summary of failed files
-        if self.failed_files:
+        # Log summary of failed files; files missing on the server were
+        # already reported as such.
+        real_failures = {
+            url: error
+            for url, error in self.failed_files.items()
+            if url not in self.unavailable_files
+        }
+        if real_failures:
             self.append_log_to_console(
                 translate(
                     "log_warning",
                     translate(
-                        "download_completed_with_failed_files", len(self.failed_files)
+                        "download_completed_with_failed_files", len(real_failures)
                     ),
                 ),
                 "WARNING",
             )
-            for file_url, error in self.failed_files.items():
+            for file_url, error in real_failures.items():
                 self.append_log_to_console(
                     translate(
                         "log_error",
@@ -4851,14 +4855,12 @@ class CreatorDownloaderTab(QWidget):
         self.append_log_to_console(
             translate("log_info", translate("download_process_completed")), "INFO"
         )
+        self._log_download_summary()
+        self.missing_files_notice.show(self.unavailable_files & set(self.failed_files))
 
         # Always show Downloads Complete, even if some files failed
-        self.creator_file_progress.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; } QProgressBar::chunk { background: green; }"
-        )
-        self.creator_overall_progress.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; } QProgressBar::chunk { background: green; }"
-        )
+        set_progress_state(self.creator_file_progress, "done")
+        set_progress_state(self.creator_overall_progress, "done")
         self.creator_file_progress_label.setText(translate("downloads_complete"))
         self.creator_overall_progress_label.setText(translate("downloads_complete"))
 
@@ -4869,6 +4871,7 @@ class CreatorDownloaderTab(QWidget):
         self.total_files_to_download = 0
         self.completed_files.clear()
         self.failed_files.clear()
+        self.unavailable_files.clear()
         self.completed_posts.clear()
         self.current_file_index = -1
         self.background_task_progress.setRange(0, 100)
@@ -4892,6 +4895,8 @@ class CreatorDownloaderTab(QWidget):
     def expand_logs(self):
         """Open the full logs window"""
         if not hasattr(self, "logs_window") or not self.logs_window.isVisible():
+            if hasattr(self, "logs_window"):
+                self.logs_window.deleteLater()
             self.logs_window = LogsWindow(self)
             self.logs_window.show()
         else:
@@ -4946,6 +4951,7 @@ class CreatorDownloaderTab(QWidget):
         if self.checkbox_toggle_thread in self.active_threads:
             self.active_threads.remove(self.checkbox_toggle_thread)
         if self.checkbox_toggle_thread:
+            _wait_for_thread_exit(self.checkbox_toggle_thread)
             self.checkbox_toggle_thread.deleteLater()
             self.checkbox_toggle_thread = None
 
@@ -5004,7 +5010,7 @@ class CreatorDownloaderTab(QWidget):
                     visible_count,
                 ),
             ),
-            "INFO",
+            "DEBUG",
         )
 
     def update_checked_posts(self):
@@ -5035,7 +5041,7 @@ class CreatorDownloaderTab(QWidget):
                     translate(
                         "no_posts_selected_for_creator",
                         self.current_creator_url,
-                        self.checked_urls,
+                        abbreviate(self.checked_urls),
                     ),
                 ),
                 "WARNING",
@@ -5051,10 +5057,10 @@ class CreatorDownloaderTab(QWidget):
                     len(self.posts_to_download),
                     len(self.checked_urls),
                     len(self.all_detected_posts),
-                    self.posts_to_download,
+                    abbreviate(self.posts_to_download),
                 ),
             ),
-            "INFO",
+            "DEBUG",
         )
 
     def filter_items(self):
@@ -5067,6 +5073,9 @@ class CreatorDownloaderTab(QWidget):
                 translate("log_warning", translate("filtering_already_in_progress")),
                 "WARNING",
             )
+            # Run again afterwards, or the list would not match the text typed
+            # while this pass was in flight.
+            self._filter_rerun_requested = True
             return
         self.background_task_label.setText(translate("filtering_posts"))
         self.background_task_progress.setRange(0, 0)
@@ -5104,7 +5113,7 @@ class CreatorDownloaderTab(QWidget):
                 "log_debug",
                 translate("filtering_completed_displayed_posts", len(filtered_items)),
             ),
-            "INFO",
+            "DEBUG",
         )
 
     def cleanup_filter_thread(self):
@@ -5112,8 +5121,12 @@ class CreatorDownloaderTab(QWidget):
         if self.filter_thread is not None:
             if self.filter_thread in self.active_threads:
                 self.active_threads.remove(self.filter_thread)
+            _wait_for_thread_exit(self.filter_thread)
             self.filter_thread.deleteLater()
             self.filter_thread = None
+        if getattr(self, "_filter_rerun_requested", False):
+            self._filter_rerun_requested = False
+            self.filter_items()
 
     def add_list_item(self, text, url, is_checked):
         item = QListWidgetItem()
@@ -5122,17 +5135,15 @@ class CreatorDownloaderTab(QWidget):
         item.setData(Qt.UserRole + 1, post_id)
         widget = QWidget()
         layout = QHBoxLayout()
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(6, 3, 6, 3)
         layout.setSpacing(5)
 
         check_box = QCheckBox()
-        check_box.setStyleSheet("color: white;")
         check_box.setChecked(is_checked)
         check_box.clicked.connect(lambda: self.toggle_checkbox_state(text))
         layout.addWidget(check_box)
 
         label = QLabel(text)
-        label.setStyleSheet("color: white;")
         label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(label, stretch=1)
 
@@ -5142,7 +5153,7 @@ class CreatorDownloaderTab(QWidget):
         self.creator_post_list.setItemWidget(item, widget)
         widget.check_box = check_box
         widget.label = label
-        widget.setStyleSheet("background-color: #2A3B5A; border-radius: 5px;")
+        style_row(widget)
 
         # Cache the widget for O(1) lookups
         self.post_widget_cache[text] = (item, widget)
@@ -5207,7 +5218,7 @@ class CreatorDownloaderTab(QWidget):
                 )
                 + f" (Applied to {count} items)",
             ),
-            "INFO",
+            "DEBUG",
         )
         self.background_task_progress.setRange(0, 100)
         self.background_task_progress.setValue(0)
@@ -5248,7 +5259,7 @@ class CreatorDownloaderTab(QWidget):
             translate(
                 "log_debug", translate("check_all_state_updated", all_visible_checked)
             ),
-            "INFO",
+            "DEBUG",
         )
 
     def update_current_preview_url(self, current, previous):
@@ -5287,7 +5298,7 @@ class CreatorDownloaderTab(QWidget):
         if hasattr(self, "previous_selected_widgets"):
             for w in self.previous_selected_widgets:
                 try:
-                    w.setStyleSheet("background-color: #2A3B5A; border-radius: 5px;")
+                    style_row(w)
                 except RuntimeError:
                     pass
 
@@ -5296,14 +5307,15 @@ class CreatorDownloaderTab(QWidget):
         for item in selected_items:
             widget = self.creator_post_list.itemWidget(item)
             if widget:
-                widget.setStyleSheet("background-color: #4A5B7A; border-radius: 5px;")
+                style_row(widget, selected=True)
                 self.previous_selected_widgets.append(widget)
 
     def append_log_to_console(self, message, level="INFO"):
-        color = {"INFO": "green", "WARNING": "yellow", "ERROR": "red"}.get(
-            level, "white"
-        )
-        self.creator_console.append(f"<span style='color:{color}'>{message}</span>")
+        level = message_level(message, level)
+        settings_tab = getattr(self._parent, "settings_tab", None)
+        if not log_level_shown(settings_tab, level):
+            return  # hidden in Settings › Log Settings
+        self.creator_console.append(format_log_line(message, level))
 
         if hasattr(self, "logs_window") and self.logs_window.isVisible():
             self.logs_window.update_logs_content()
@@ -5889,7 +5901,7 @@ class CancellationThread(QThread):
                                 "signaled_stop_for_thread", thread.__class__.__name__
                             ),
                         ),
-                        "INFO",
+                        "DEBUG",
                     )
                 except RuntimeError:
                     self.log.emit(

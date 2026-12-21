@@ -6,4 +6,4 @@ used by ``app.CURRENT_VERSION`` (window title, about text, update checker) and b
 so a version bump only has to happen here and in ``pyproject.toml``.
 """
 
-__version__ = "5.14.0"
+__version__ = "5.16.0"

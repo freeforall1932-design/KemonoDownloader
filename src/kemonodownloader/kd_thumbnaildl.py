@@ -4,11 +4,13 @@ import concurrent.futures
 import hashlib
 import os
 import re
+import threading
 import time
 import urllib.parse
 from typing import Dict, List, Optional, Tuple
 
 import qtawesome as qta
+import requests
 from bs4 import BeautifulSoup
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
@@ -23,20 +25,71 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from kemonodownloader.creator_downloader import get_session
 from kemonodownloader.domain_config import get_domain_config
+from kemonodownloader.download_policy import (
+    RequestCancelled,
+    backoff_pause,
+    is_rate_limited,
+    is_transient_status,
+    polite_get,
+)
+from kemonodownloader.download_utils import (
+    DOWNLOAD_CHUNK_SIZE,
+    ProgressTracker,
+    rate_limit_gave_up,
+    rate_limit_reporter,
+    response_content_length,
+)
+from kemonodownloader.history_store import (
+    KIND_THUMBNAIL,
+    QUEUE_ADDED,
+    QUEUE_BUSY,
+    QUEUE_DUPLICATE,
+    QUEUE_INVALID,
+    QUEUE_MODE_MISMATCH,
+    HistoryEntry,
+    HistoryStore,
+    download_status,
+    link_kind,
+    normalize_link,
+)
 from kemonodownloader.kd_language import translate
+from kemonodownloader.kd_logs import log_level_shown, message_level
+from kemonodownloader.kd_motion import SmoothProgressBar
+from kemonodownloader.kd_network import get_session
+from kemonodownloader.kd_notes import add_note, retranslate_notes, section_note, tip
+from kemonodownloader.kd_theme import set_role
 from kemonodownloader.post_downloader import MediaPreviewModal
 
 SUPPORTED_THUMBNAIL_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp")
+
+
+# Attempts at one page of a creator's post list after server errors or dropped
+# connections (rate limits are waited out separately and don't count).
+LISTING_RETRIES = 3
+
+
+def _thread_get(thread, session, url: str, **kwargs):
+    """GET for a thumbnail thread: waits out rate limits, stops on cancel."""
+
+    def log(message: str, level: str = "INFO") -> None:
+        thread.log_message.emit(message)
+
+    return polite_get(
+        session,
+        url,
+        is_running=lambda: not thread.is_cancelled,
+        on_rate_limited=rate_limit_reporter(log),
+        **kwargs,
+    )
 
 
 def _sanitize(name: str, max_length: int = 100) -> str:
@@ -180,7 +233,9 @@ class ThumbnailDetectionThread(QThread):
                 )
 
                 try:
-                    res = session.get(api_url, headers=req_headers, timeout=15)
+                    res = _thread_get(
+                        self, session, api_url, headers=req_headers, timeout=15
+                    )
                     if res.status_code == 200:
                         post_data = res.json()
                         if isinstance(post_data, list) and post_data:
@@ -203,10 +258,18 @@ class ThumbnailDetectionThread(QThread):
                             )
                             all_detected.extend(items)
                             self.batch_received.emit(items)
+                    elif is_rate_limited(res):
+                        self.log_message.emit(
+                            rate_limit_gave_up(
+                                api_url, translate("rate_limit_post", post_id)
+                            )
+                        )
                     else:
                         self.log_message.emit(
                             f"API HTTP {res.status_code} for {api_url}"
                         )
+                except RequestCancelled:
+                    break
                 except Exception as e:
                     self.log_message.emit(f"Error fetching post {post_id}: {str(e)}")
 
@@ -231,26 +294,37 @@ class ThumbnailDetectionThread(QThread):
                 working_endpoint = endpoints[0]
                 for ep in endpoints:
                     try:
-                        test_res = session.get(
-                            f"{ep}?o=0", headers=req_headers, timeout=10
+                        test_res = _thread_get(
+                            self, session, f"{ep}?o=0", headers=req_headers, timeout=10
                         )
                         if test_res.status_code == 200:
                             test_json = test_res.json()
                             if isinstance(test_json, list):
                                 working_endpoint = ep
                                 break
+                        if is_rate_limited(test_res):
+                            # A 429 says nothing about the URL format; trying
+                            # the other one would just be one more request.
+                            break
                     except Exception:
                         pass
 
+                loaded = 0
                 while not self.is_cancelled:
                     api_url = f"{working_endpoint}?o={offset}"
+                    res, problem = self._fetch_listing_page(
+                        session, api_url, req_headers
+                    )
+                    if self.is_cancelled:
+                        break
+                    if res is None or res.status_code != 200:
+                        self._report_listing_stop(res, problem, loaded, api_url, url)
+                        break
                     try:
-                        res = session.get(api_url, headers=req_headers, timeout=15)
-                        if res.status_code != 200:
-                            break
                         posts = res.json()
                         if not isinstance(posts, list) or not posts:
                             break
+                        loaded += len(posts)
 
                         batch_items = []
                         for post in posts:
@@ -280,13 +354,68 @@ class ThumbnailDetectionThread(QThread):
 
         self.detection_finished.emit(all_detected)
 
+    def _fetch_listing_page(self, session, api_url: str, req_headers: dict):
+        """Fetch one page of a creator's posts: ``(response or None, problem)``.
+
+        Rate limits are waited out by polite_get. Server errors and network
+        failures are retried a few times with backoff, since stopping there
+        would silently cut the creator's list short.
+        """
+        res = None
+        problem = ""
+        for round_index in range(LISTING_RETRIES):
+            try:
+                res = _thread_get(
+                    self, session, api_url, headers=req_headers, timeout=15
+                )
+            except RequestCancelled:
+                return None, ""
+            except Exception as e:
+                res, problem = None, str(e)
+            else:
+                status = res.status_code
+                if (
+                    status == 200
+                    or is_rate_limited(res)
+                    or not is_transient_status(status)
+                ):
+                    return res, ""
+                problem = f"HTTP {status}"
+            if round_index + 1 < LISTING_RETRIES and not backoff_pause(
+                round_index, lambda: not self.is_cancelled
+            ):
+                return None, ""
+        return res, problem
+
+    def _report_listing_stop(
+        self, res, problem: str, loaded: int, api_url: str, creator_url: str
+    ):
+        """Explain why reading a creator's posts stopped at a failed page."""
+        if res is not None and is_rate_limited(res):
+            if loaded:
+                message = translate("post_list_incomplete_rate_limited", loaded)
+            else:
+                message = rate_limit_gave_up(api_url, creator_url)
+        elif problem:
+            if loaded:
+                message = translate("post_list_incomplete_error", loaded, problem)
+            else:
+                message = f"Error fetching creator posts ({api_url}): {problem}"
+        elif res is not None and not loaded:
+            message = f"API HTTP {res.status_code} for {api_url}"
+        else:
+            return  # a definite "no" past the first page: the list ended
+        self.log_message.emit(message)
+
     def _fetch_creator_name(
         self, session, domain: str, service: str, user_id: str, req_headers: dict
     ) -> str:
         """Fetch the creator name from the profile endpoint. Returns 'Unknown_Creator' on failure."""
         profile_url = f"https://{domain}/api/v1/{service}/user/{user_id}/profile"
         try:
-            res = session.get(profile_url, headers=req_headers, timeout=10)
+            res = _thread_get(
+                self, session, profile_url, headers=req_headers, timeout=10
+            )
             if res.status_code == 200:
                 data = res.json()
                 name = data.get("name", "") if isinstance(data, dict) else ""
@@ -370,10 +499,10 @@ class ThumbnailDownloadThread(QThread):
         self.is_cancelled = False
         # Per-post file counters for auto-rename (shared across threads, protected by lock)
         self._post_file_counters: dict = {}
-        self._post_file_counters_lock = __import__("threading").Lock()
+        self._post_file_counters_lock = threading.Lock()
         # Track which post text files we've already saved
         self._saved_texts: set = set()
-        self._saved_texts_lock = __import__("threading").Lock()
+        self._saved_texts_lock = threading.Lock()
         os.makedirs(self.save_dir, exist_ok=True)
 
     def cancel(self):
@@ -484,17 +613,24 @@ class ThumbnailDownloadThread(QThread):
             res = None
             for attempt in range(3):
                 try:
-                    res = session.get(api_url, headers=req_headers, timeout=10)
-                    if res.status_code == 200:
-                        break
-                    elif res.status_code == 403:
+                    res = _thread_get(
+                        self, session, api_url, headers=req_headers, timeout=10
+                    )
+                    if res.status_code == 403:
                         alt_headers = req_headers.copy()
                         alt_headers["Accept"] = "text/css"
-                        res = session.get(api_url, headers=alt_headers, timeout=10)
-                        if res.status_code == 200:
-                            break
+                        res = _thread_get(
+                            self, session, api_url, headers=alt_headers, timeout=10
+                        )
+                    if res.status_code == 200 or is_rate_limited(res):
+                        # A rate limit was already waited out and retried.
+                        break
+                except RequestCancelled:
+                    return
                 except Exception:
                     pass
+                if self.is_cancelled:
+                    return
                 time.sleep(1)
 
             if res is None or res.status_code != 200:
@@ -665,17 +801,24 @@ class ThumbnailDownloadThread(QThread):
                 "Referer": get_domain_config(thumb_url)["referer"],
             }
 
+            temp_path = filepath + ".tmp"
+            res = None
             try:
-                res = session.get(thumb_url, headers=headers, timeout=20, stream=True)
+                res = _thread_get(
+                    self, session, thumb_url, headers=headers, timeout=20, stream=True
+                )
+                if is_rate_limited(res):
+                    raise requests.HTTPError(
+                        rate_limit_gave_up(thumb_url, out_filename), response=res
+                    )
                 res.raise_for_status()
 
-                total_bytes = int(res.headers.get("content-length", 0))
-                downloaded_bytes = 0
+                total_bytes = response_content_length(res)
+                tracker = ProgressTracker(total_bytes)
 
-                temp_path = filepath + ".tmp"
                 hasher = hashlib.md5()
                 with open(temp_path, "wb") as f:
-                    for chunk in res.iter_content(chunk_size=8192):
+                    for chunk in res.iter_content(chunk_size=DOWNLOAD_CHUNK_SIZE):
                         if self.is_cancelled:
                             f.close()
                             if os.path.exists(temp_path):
@@ -684,10 +827,11 @@ class ThumbnailDownloadThread(QThread):
                         if chunk:
                             f.write(chunk)
                             hasher.update(chunk)
-                            downloaded_bytes += len(chunk)
-                            if total_bytes > 0:
+                            if tracker.advance(len(chunk)) is not None and (
+                                total_bytes > 0
+                            ):
                                 self.file_progress_updated.emit(
-                                    downloaded_bytes, total_bytes
+                                    tracker.downloaded, total_bytes
                                 )
 
                 if os.path.exists(filepath):
@@ -705,8 +849,17 @@ class ThumbnailDownloadThread(QThread):
                 return True
 
             except Exception as e:
-                self.log_message.emit(f"Failed download ({thumb_url}): {str(e)}")
+                if not isinstance(e, RequestCancelled):
+                    self.log_message.emit(f"Failed download ({thumb_url}): {str(e)}")
+                try:
+                    if os.path.exists(temp_path):
+                        os.remove(temp_path)
+                except OSError:
+                    pass
                 return False
+            finally:
+                if res is not None:
+                    res.close()
 
         with concurrent.futures.ThreadPoolExecutor(
             max_workers=self.simultaneous_downloads
@@ -800,16 +953,13 @@ class ThumbnailDownloaderTab(QWidget):
 
         # Mode Selection Group
         self.mode_group = QGroupBox(translate("download_mode"))
-        self.mode_group.setStyleSheet(
-            "QGroupBox { color: white; font-weight: bold; padding: 10px; }"
-        )
-        mode_layout = QHBoxLayout(self.mode_group)
+        mode_column = QVBoxLayout(self.mode_group)
+        mode_column.addWidget(section_note("note_thumb_mode"))
+        mode_layout = QHBoxLayout()
+        mode_column.addLayout(mode_layout)
         self.mode_label = QLabel(translate("download_mode"))
         self.mode_combo = QComboBox()
         self.mode_combo.addItems([translate("post_mode"), translate("creator_mode")])
-        self.mode_combo.setStyleSheet(
-            "background: #4A5B7A; color: white; padding: 5px; border-radius: 5px;"
-        )
         self.mode_combo.currentIndexChanged.connect(self.on_mode_changed)
         mode_layout.addWidget(self.mode_label)
         mode_layout.addWidget(self.mode_combo)
@@ -817,30 +967,20 @@ class ThumbnailDownloaderTab(QWidget):
 
         # URL Input & Queue controls
         self.queue_group = QGroupBox(translate("thumbnail_downloader_tab"))
-        self.queue_group.setStyleSheet(
-            "QGroupBox { color: white; font-weight: bold; padding: 10px; }"
-        )
         queue_layout = QVBoxLayout(self.queue_group)
+        add_note(queue_layout, "note_thumb_queue")
         queue_layout.setSpacing(8)
 
         input_row = QHBoxLayout()
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText(translate("thumbnail_queue_placeholder"))
-        self.url_input.setStyleSheet("padding: 5px; border-radius: 5px;")
         self.url_input.returnPressed.connect(self.add_url_to_queue)
 
         self.add_url_button = QPushButton(qta.icon("fa5s.plus", color="white"), "")
-        self.add_url_button.setStyleSheet(
-            "background: #4A5B7A; padding: 5px; border-radius: 5px;"
-        )
-        self.add_url_button.setToolTip(translate("added_to_queue"))
         self.add_url_button.clicked.connect(self.add_url_to_queue)
 
         self.import_file_button = QPushButton(
             qta.icon("fa5s.file-import", color="white"), ""
-        )
-        self.import_file_button.setStyleSheet(
-            "background: #4A5B7A; padding: 5px; border-radius: 5px;"
         )
         self.import_file_button.setToolTip(translate("add_links_from_file_title"))
         self.import_file_button.clicked.connect(self.import_urls_from_file)
@@ -853,9 +993,6 @@ class ThumbnailDownloaderTab(QWidget):
         # Multi-line URL area
         self.multi_url_input = QTextEdit()
         self.multi_url_input.setPlaceholderText(translate("multi_url_placeholder"))
-        self.multi_url_input.setStyleSheet(
-            "background: #2A3B5A; border-radius: 5px; padding: 5px; color: white;"
-        )
         self.multi_url_input.setFixedHeight(70)
         self.multi_url_input.setVisible(False)
         queue_layout.addWidget(self.multi_url_input)
@@ -866,25 +1003,17 @@ class ThumbnailDownloaderTab(QWidget):
         self.queue_list.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
-        self.queue_list.setStyleSheet(
-            "QListWidget { background: #2A3B5A; border: 1px solid #3A4B6A; border-radius: 6px; color: white; }"
-        )
+        set_role(self.queue_list, "roomy")
         queue_layout.addWidget(self.queue_list)
 
         queue_btn_row = QHBoxLayout()
         self.remove_queue_btn = QPushButton(
             qta.icon("fa5s.trash-alt", color="white"), translate("remove")
         )
-        self.remove_queue_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 5px; border-radius: 5px;"
-        )
         self.remove_queue_btn.clicked.connect(self.remove_selected_from_queue)
 
         self.clear_queue_btn = QPushButton(
             qta.icon("fa5s.eraser", color="white"), translate("clear")
-        )
-        self.clear_queue_btn.setStyleSheet(
-            "background: #4A5B7A; padding: 5px; border-radius: 5px;"
         )
         self.clear_queue_btn.clicked.connect(self.clear_queue)
 
@@ -895,9 +1024,7 @@ class ThumbnailDownloaderTab(QWidget):
         self.detect_button = QPushButton(
             qta.icon("fa5s.search", color="white"), translate("detect_thumbnails")
         )
-        self.detect_button.setStyleSheet(
-            "background: #3A5B7A; padding: 8px; border-radius: 5px; font-weight: bold; color: white;"
-        )
+        set_role(self.detect_button, "primary")
         self.detect_button.clicked.connect(self.start_detection)
         queue_layout.addWidget(self.detect_button)
 
@@ -905,14 +1032,11 @@ class ThumbnailDownloaderTab(QWidget):
 
         # Settings Options Group
         self.options_group = QGroupBox(translate("download_options"))
-        self.options_group.setStyleSheet(
-            "QGroupBox { color: white; font-weight: bold; padding: 10px; }"
-        )
         options_layout = QVBoxLayout(self.options_group)
+        add_note(options_layout, "note_thumb_options")
 
         sim_row = QHBoxLayout()
         sim_label = QLabel(translate("simultaneous_downloads"))
-        sim_label.setStyleSheet("color: white;")
         self.threads_spin = QSpinBox()
         self.threads_spin.setRange(1, 10)
         default_threads = 3
@@ -923,26 +1047,20 @@ class ThumbnailDownloaderTab(QWidget):
                 "simultaneous_downloads", 3
             )
         self.threads_spin.setValue(default_threads)
-        self.threads_spin.setStyleSheet(
-            "background: #2A3B5A; color: white; padding: 3px; border-radius: 4px;"
-        )
         sim_row.addWidget(sim_label)
         sim_row.addWidget(self.threads_spin)
         options_layout.addLayout(sim_row)
 
         self.skip_existing_check = QCheckBox(translate("skip_existing_files"))
         self.skip_existing_check.setChecked(True)
-        self.skip_existing_check.setStyleSheet("color: white;")
         options_layout.addWidget(self.skip_existing_check)
 
         self.auto_rename_check = QCheckBox(translate("auto_rename"))
         self.auto_rename_check.setChecked(True)
-        self.auto_rename_check.setStyleSheet("color: white;")
         options_layout.addWidget(self.auto_rename_check)
 
         self.download_text_check = QCheckBox(translate("download_text"))
         self.download_text_check.setChecked(True)
-        self.download_text_check.setStyleSheet("color: white;")
         options_layout.addWidget(self.download_text_check)
 
         left_layout.addWidget(self.options_group)
@@ -950,29 +1068,19 @@ class ThumbnailDownloaderTab(QWidget):
         # Progress Section
         progress_layout = QVBoxLayout()
         self.file_progress_label = QLabel(translate("file_progress", 0))
-        self.file_progress_label.setStyleSheet("color: white;")
         progress_layout.addWidget(self.file_progress_label)
 
-        self.file_progress_bar = QProgressBar()
+        self.file_progress_bar = SmoothProgressBar()
         self.file_progress_bar.setRange(0, 100)
-        self.file_progress_bar.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; text-align: center; color: white; }"
-            "QProgressBar::chunk { background: #4A5B7A; border-radius: 5px; }"
-        )
         progress_layout.addWidget(self.file_progress_bar)
 
         self.overall_progress_label = QLabel(
             translate("thumbnail_overall_progress", 0, 0)
         )
-        self.overall_progress_label.setStyleSheet("color: white;")
         progress_layout.addWidget(self.overall_progress_label)
 
-        self.overall_progress_bar = QProgressBar()
+        self.overall_progress_bar = SmoothProgressBar()
         self.overall_progress_bar.setRange(0, 100)
-        self.overall_progress_bar.setStyleSheet(
-            "QProgressBar { border: 1px solid #4A5B7A; border-radius: 5px; background: #2A3B5A; text-align: center; color: white; }"
-            "QProgressBar::chunk { background: #4A5B7A; border-radius: 5px; }"
-        )
         progress_layout.addWidget(self.overall_progress_bar)
         left_layout.addLayout(progress_layout)
 
@@ -981,17 +1089,13 @@ class ThumbnailDownloaderTab(QWidget):
         self.download_button = QPushButton(
             qta.icon("fa5s.download", color="white"), translate("start_download")
         )
-        self.download_button.setStyleSheet(
-            "background: #4A6B9A; padding: 8px; border-radius: 5px; font-weight: bold; color: white;"
-        )
+        set_role(self.download_button, "primary")
         self.download_button.clicked.connect(self.start_download)
 
         self.cancel_button = QPushButton(
             qta.icon("fa5s.times", color="white"), translate("cancel")
         )
-        self.cancel_button.setStyleSheet(
-            "background: #A94A4A; padding: 8px; border-radius: 5px; font-weight: bold; color: white;"
-        )
+        set_role(self.cancel_button, "danger")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel_operation)
 
@@ -1000,8 +1104,9 @@ class ThumbnailDownloaderTab(QWidget):
         left_layout.addLayout(action_btn_layout)
 
         self.status_label = QLabel(translate("idle"))
-        self.status_label.setStyleSheet("color: white; font-size: 12px;")
         left_layout.addWidget(self.status_label)
+        # Spare height goes below the controls, not between them.
+        left_layout.addStretch()
 
         # ==========================================
         # RIGHT PANEL: Detected Thumbnails & Log Output
@@ -1013,17 +1118,14 @@ class ThumbnailDownloaderTab(QWidget):
 
         # Group Box for Thumbnails List
         self.thumbnails_group = QGroupBox(translate("thumbnails_to_download"))
-        self.thumbnails_group.setStyleSheet(
-            "QGroupBox { color: white; font-weight: bold; padding: 10px; }"
-        )
         thumbnails_group_layout = QVBoxLayout(self.thumbnails_group)
+        add_note(thumbnails_group_layout, "note_thumb_list")
         thumbnails_group_layout.setSpacing(8)
 
         # Filter & Selection Header
         filter_row = QHBoxLayout()
         self.filter_input = QLineEdit()
         self.filter_input.setPlaceholderText(translate("filter_placeholder"))
-        self.filter_input.setStyleSheet("padding: 5px; border-radius: 5px;")
         self.filter_input.textChanged.connect(self.filter_detected_items)
         filter_row.addWidget(self.filter_input)
         thumbnails_group_layout.addLayout(filter_row)
@@ -1031,11 +1133,10 @@ class ThumbnailDownloaderTab(QWidget):
         selection_row = QHBoxLayout()
         self.check_all_cb = QCheckBox(translate("check_all"))
         self.check_all_cb.setChecked(True)
-        self.check_all_cb.setStyleSheet("color: white;")
         self.check_all_cb.stateChanged.connect(self.toggle_check_all)
 
         self.selected_count_label = QLabel(translate("selected_count", 0, 0))
-        self.selected_count_label.setStyleSheet("color: #CCCCCC; font-size: 11px;")
+        set_role(self.selected_count_label, "muted")
 
         selection_row.addWidget(self.check_all_cb)
         selection_row.addStretch()
@@ -1044,19 +1145,13 @@ class ThumbnailDownloaderTab(QWidget):
 
         # Detected Items List
         self.detected_list = QListWidget()
-        self.detected_list.setStyleSheet(
-            "QListWidget { background: #2A3B5A; border: 1px solid #3A4B6A; border-radius: 6px; color: white; }"
-            "QListWidget::item { padding: 4px; }"
-        )
         self.detected_list.itemChanged.connect(self.update_selected_count)
+        set_role(self.detected_list, "roomy")
         thumbnails_group_layout.addWidget(self.detected_list, stretch=2)
 
         # Item actions (Preview button)
         item_action_row = QHBoxLayout()
         self.preview_button = QPushButton(qta.icon("fa5s.eye", color="white"), "")
-        self.preview_button.setStyleSheet(
-            "background: #4A5B7A; padding: 5px; border-radius: 5px;"
-        )
         self.preview_button.setToolTip(translate("media_preview"))
         self.preview_button.clicked.connect(self.preview_selected_thumbnail)
         item_action_row.addWidget(self.preview_button)
@@ -1068,12 +1163,12 @@ class ThumbnailDownloaderTab(QWidget):
         # Log Output Console
         log_header = QHBoxLayout()
         log_label = QLabel(translate("log_console"))
-        log_label.setStyleSheet("font-weight: bold; color: white;")
+        set_role(log_label, "heading")
         self.toggle_logs_btn = QPushButton(
             qta.icon("fa5s.chevron-down", color="white"), ""
         )
         self.toggle_logs_btn.setFixedSize(24, 24)
-        self.toggle_logs_btn.setStyleSheet("background: #4A5B7A; border-radius: 5px;")
+        set_role(self.toggle_logs_btn, "icon")
         self.toggle_logs_btn.setToolTip(translate("expand_logs"))
         self.toggle_logs_btn.clicked.connect(self.toggle_log_console)
         log_header.addWidget(log_label)
@@ -1083,19 +1178,40 @@ class ThumbnailDownloaderTab(QWidget):
 
         self.log_console = QTextEdit()
         self.log_console.setReadOnly(True)
-        self.log_console.setStyleSheet(
-            "QTextEdit { background: #1A2A44; border: 1px solid #3A4B6A; color: #A0C0FF; font-family: monospace; }"
-        )
+        set_role(self.log_console, "console")
         right_layout.addWidget(self.log_console, stretch=1)
 
-        main_layout.addWidget(left_panel, stretch=2)
+        # Scrollable, like the Post and Creator tabs, so the window fits
+        # smaller screens instead of growing to this panel's full height.
+        left_scroll = QScrollArea()
+        left_scroll.setWidget(left_panel)
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        main_layout.addWidget(left_scroll, stretch=2)
         main_layout.addWidget(right_panel, stretch=3)
+        # Tooltips, for when a section's note isn't enough.
+        tip(self.mode_combo, "tip_thumb_mode")
+        tip(self.url_input, "tip_thumb_url")
+        tip(self.add_url_button, "tip_add_to_queue")
+        tip(self.remove_queue_btn, "tip_remove_selected")
+        tip(self.clear_queue_btn, "tip_clear_queue")
+        tip(self.detect_button, "tip_detect_thumbnails")
+        tip(self.threads_spin, "tip_thumb_threads")
+        tip(self.skip_existing_check, "tip_skip_existing")
+        tip(self.auto_rename_check, "tip_auto_rename")
+        tip(self.download_text_check, "tip_download_text")
+        tip(self.download_button, "tip_download_start")
+        tip(self.cancel_button, "tip_cancel")
+        tip(self.filter_input, "tip_filter_thumbnails")
+        tip(self.check_all_cb, "tip_check_all_page")
 
     def refresh_ui(self):
         """Update translation texts across controls."""
         self.update_ui_text()
 
     def update_ui_text(self):
+        retranslate_notes(self)
         self.mode_group.setTitle(translate("download_mode"))
         self.mode_label.setText(translate("download_mode"))
 
@@ -1402,6 +1518,10 @@ class ThumbnailDownloaderTab(QWidget):
         self.download_thread.overall_progress_updated.connect(self.on_overall_progress)
         self.download_thread.log_message.connect(self.append_log)
         self.download_thread.download_finished.connect(self.on_download_finished)
+        self._history_sources = [
+            self.queue_list.item(i).text() for i in range(self.queue_list.count())
+        ]
+        self._history_started = time.time()
         self.download_thread.start()
 
     def on_file_progress(self, current: int, total: int):
@@ -1421,6 +1541,7 @@ class ThumbnailDownloaderTab(QWidget):
         )
 
     def on_download_finished(self, success_count: int, total_count: int):
+        self._record_download(success_count, total_count)
         self.set_working_ui_state(False)
         self.status_label.setText(translate("thumbnails_downloaded", success_count))
         self.append_log(translate("thumbnails_downloaded", success_count))
@@ -1435,6 +1556,81 @@ class ThumbnailDownloaderTab(QWidget):
             translate("completed"),
             translate("thumbnails_downloaded", success_count),
         )
+
+    def _record_download(self, success_count: int, total_count: int) -> None:
+        """Add a finished thumbnail batch to the History tab."""
+        store = getattr(self.parent, "history_store", None)
+        thread = self.download_thread
+        if not isinstance(store, HistoryStore) or thread is None:
+            return
+        items = list(getattr(thread, "download_items", []))
+        posts = {(it[3] if len(it) > 3 else "", it[1]) for it in items}
+        creators = {
+            (it[4] if len(it) > 4 else "", it[5] if len(it) > 5 else "Unknown_Creator")
+            for it in items
+            if it[1] != "direct"
+        }
+        sources = list(getattr(self, "_history_sources", []))
+        names = sorted({name for _, name in creators})
+        folder = thread.save_dir
+        has_direct = any(it[1] == "direct" for it in items)
+        if len(creators) == 1 and not has_direct:
+            # One creator: the thread saved into that creator's own folder.
+            user_id, name = next(iter(creators))
+            folder = os.path.join(
+                thread.save_dir,
+                f"{_sanitize(user_id or 'unknown')}_{_sanitize(name or 'Unknown_Creator')}",
+            )
+        store.record(
+            HistoryEntry(
+                kind=KIND_THUMBNAIL,
+                url=sources[0] if sources else "",
+                title=", ".join(names)[:120] or f"{len(posts)} posts",
+                service=", ".join(sorted({svc for svc, _ in posts if svc})),
+                creator=", ".join(names)[:120],
+                folder=folder,
+                files_total=total_count,
+                files_done=success_count,
+                files_failed=max(0, total_count - success_count),
+                posts_total=len(posts),
+                posts_done=len(posts) if success_count >= total_count else 0,
+                status=download_status(
+                    total_count,
+                    success_count,
+                    bool(getattr(thread, "is_cancelled", False)),
+                ),
+                started_at=getattr(self, "_history_started", None),
+                extra_urls=sources[1:],
+            )
+        )
+
+    def _is_busy(self) -> bool:
+        return any(
+            thread is not None and thread.isRunning()
+            for thread in (self.detection_thread, self.download_thread)
+        )
+
+    def enqueue_from_library(self, url: str) -> str:
+        """Queue a link chosen in the History tab; returns a QUEUE_* code."""
+        if self._is_busy():
+            return QUEUE_BUSY
+        url = normalize_link(url)
+        kind = link_kind(url)
+        if kind is None:
+            return QUEUE_INVALID
+        if kind != self.get_current_mode():
+            if self.queue_list.count():
+                return QUEUE_MODE_MISMATCH
+            # Empty queue: nothing to lose by switching mode for this link.
+            self.mode_combo.blockSignals(True)
+            self.mode_combo.setCurrentIndex(0 if kind == "post" else 1)
+            self.mode_combo.blockSignals(False)
+        for i in range(self.queue_list.count()):
+            if normalize_link(self.queue_list.item(i).text()) == url:
+                return QUEUE_DUPLICATE
+        self.queue_list.addItem(url)
+        self.append_log(f"{translate('added_to_queue')}: {url}")
+        return QUEUE_ADDED
 
     def cancel_operation(self):
         if self.detection_thread and self.detection_thread.isRunning():
@@ -1494,7 +1690,7 @@ class ThumbnailDownloaderTab(QWidget):
             QMessageBox.information(
                 self,
                 translate("information"),
-                "Please select an item from the list to preview.",
+                translate("select_item_to_preview"),
             )
             return
 
@@ -1517,4 +1713,8 @@ class ThumbnailDownloaderTab(QWidget):
         self.toggle_logs_btn.setIcon(qta.icon(icon_name, color="white"))
 
     def append_log(self, text: str):
+        # Messages here carry their level only as a tag ("[WARNING] ...").
+        settings_tab = getattr(self.parent, "settings_tab", None)
+        if not log_level_shown(settings_tab, message_level(text)):
+            return  # hidden in Settings › Log Settings
         self.log_console.append(text)
